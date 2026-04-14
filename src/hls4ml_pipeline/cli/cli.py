@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""
+cli.py
+------
+Command-line interface for the HLS4ML preprocessing pipeline.
+
+Commands:
+  fetch     — download, compile, and graph one or more archives
+  purge     — delete local files to free space
+  manifest  — generate a frozen training manifest from READY projects
+  status    — print registry summary
+  retry     — reprocess FAILED projects
+
+Usage examples:
+  python -m hls4ml_pipeline fetch --type 2layer --archives 1-5
+  python -m hls4ml_pipeline fetch --type conv1d --archives 1,3,7
+  python -m hls4ml_pipeline purge --type 2layer --archives 1-5 --level cache
+  python -m hls4ml_pipeline manifest --output data/manifests/v1.json
+  python -m hls4ml_pipeline status
+  python -m hls4ml_pipeline retry --type 2layer
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from ..pipeline.config import Config
+from ..pipeline.registry import Registry, KERNEL_TYPES
+from ..pipeline.processor import process_archive
+from ..pipeline.purge import purge_archive, purge_cache_dir
+from ..pipeline.manifest import generate_manifest, manifest_info, load_manifest
+from ..pipeline.labels import LabelStore
+
+
+# ---------------------------------------------------------------------------
+# Argument parsing helpers
+# ---------------------------------------------------------------------------
+
+def parse_archives(s: str) -> list[int]:
+    """
+    Parse archive spec into a list of ints.
+    Supports:
+        "1"        → [1]
+        "1,3,7"    → [1, 3, 7]
+        "1-10"     → [1, 2, ..., 10]
+        "1-5,8,10" → [1, 2, 3, 4, 5, 8, 10]
+    """
+    result = []
+    for part in s.split(","):
+        part = part.strip()
+        if "-" in part:
+            lo, hi = part.split("-", 1)
+            result.extend(range(int(lo), int(hi) + 1))
+        else:
+            result.append(int(part))
+    return sorted(set(result))
+
+
+def parse_types(s: str) -> list[str]:
+    """
+    Parse type spec. "all" expands to all kernel types.
+    """
+    if s.strip().lower() == "all":
+        return list(KERNEL_TYPES)
+    return [t.strip() for t in s.split(",")]
+
+
+# ---------------------------------------------------------------------------
+# Command implementations
+# ---------------------------------------------------------------------------
+
+def cmd_fetch(args, cfg: Config, registry: Registry):
+    types = parse_types(args.type)
+    archives = parse_archives(args.archives)
+
+    # Load label store if provided
+    label_store = None
+    if args.labels:
+        print(f"Loading labels from {args.labels}...")
+        label_store = LabelStore.from_json(
+            args.labels,
+        )
+        print(f"  Loaded {len(label_store)} label entries")
+
+    total_summary = {"total": 0, "ready": 0, "failed": 0, "skipped": 0}
+
+    for type_ in types:
+        for n in archives:
+            summary = process_archive(
+                type_=type_,
+                n=n,
+                cfg=cfg,
+                registry=registry,
+                label_store=label_store,
+                force=args.force,
+            )
+            for k in total_summary:
+                total_summary[k] += summary.get(k, 0)
+
+    print(f"\n{'='*60}")
+    print(f"FETCH COMPLETE: {total_summary}")
+    print(f"{'='*60}")
+
+
+def cmd_purge(args, cfg: Config, registry: Registry):
+    types = parse_types(args.type)
+
+    if args.all_cache:
+        purge_cache_dir(cfg)
+        return
+
+    archives = parse_archives(args.archives)
+    for type_ in types:
+        for n in archives:
+            print(f"\nPurging {type_}/archive_{n} (level={args.level})")
+            purge_archive(type_, n, cfg, registry, level=args.level)
+
+
+def cmd_manifest(args, cfg: Config, registry: Registry):
+    types = parse_types(args.types) if args.types else None
+    min_arc = args.min_archive
+    max_arc = args.max_archive
+
+    output = Path(args.output)
+    generate_manifest(
+        registry=registry,
+        output_path=output,
+        types=types,
+        min_archive=min_arc,
+        max_archive=max_arc,
+        require_labels=not args.no_labels,
+    )
+
+
+def cmd_status(args, cfg: Config, registry: Registry):
+    summary = registry.summary()
+    print("\n=== Registry Summary ===")
+    print(f"Total archives : {summary['total_archives']}")
+    print(f"Total projects : {summary['total_projects']}")
+    print("\nArchive statuses:")
+    for status, count in sorted(summary["archives"].items()):
+        print(f"  {status:<15} {count}")
+    print("\nProject statuses:")
+    for status, count in sorted(summary["projects"].items()):
+        print(f"  {status:<15} {count}")
+
+    if args.list_manifests:
+        manifests_dir = cfg.manifests_dir
+        if manifests_dir.exists():
+            print("\nManifests:")
+            for mf in sorted(manifests_dir.glob("*.json")):
+                info = manifest_info(str(mf))
+                print(f"  {mf.name}  ({info['total_samples']} samples, "
+                      f"filters={info['filters']})")
+
+
+def cmd_retry(args, cfg: Config, registry: Registry):
+    """Re-process all FAILED projects (optionally filtered by type)."""
+    type_filter = args.type if args.type != "all" else None
+    failed = registry.list_projects(status="FAILED", type_=type_filter)
+
+    if not failed:
+        print("No FAILED projects found.")
+        return
+
+    print(f"Found {len(failed)} FAILED projects. Retrying...")
+
+    # Group by archive
+    by_archive: dict[tuple, list] = {}
+    for p in failed:
+        key = (p["type"], p["n"])
+        by_archive.setdefault(key, []).append(p)
+
+    for (type_, n), projects in by_archive.items():
+        print(f"\nRetrying {len(projects)} projects in {type_}/archive_{n}")
+        # Reset status to PENDING so processor will retry
+        for p in projects:
+            registry.update_project(type_, n, p["name"], status="PENDING", error=None)
+        process_archive(type_=type_, n=n, cfg=cfg, registry=registry)
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="hls4ml_pipeline",
+        description="HLS4ML preprocessing pipeline manager",
+    )
+    parser.add_argument(
+        "--config", default="config.json",
+        help="Path to config.json (default: config.json)",
+    )
+
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    # --- fetch ---
+    p_fetch = subparsers.add_parser("fetch", help="Download and process archives")
+    p_fetch.add_argument("--type", required=True,
+                         help="Kernel type(s): '2layer', 'conv1d,conv2d', or 'all'")
+    p_fetch.add_argument("--archives", required=True,
+                         help="Archive numbers: '1', '1-10', or '1,3,5'")
+    p_fetch.add_argument("--labels",
+                         nargs="+",          # one or more values
+                         default=None,
+                         help="Path(s) to label JSON file(s)")
+    p_fetch.add_argument("--label-name-col", default="project_name",
+                         help="Column in CSV that holds the project name")
+    p_fetch.add_argument("--force", action="store_true",
+                         help="Reprocess even if already done")
+
+    # --- purge ---
+    p_purge = subparsers.add_parser("purge", help="Delete local files to free space")
+    p_purge.add_argument("--type", default="all",
+                         help="Kernel type(s) or 'all'")
+    p_purge.add_argument("--archives", default=None,
+                         help="Archive numbers (required unless --all-cache)")
+    p_purge.add_argument("--level", default="cache",
+                         choices=["cache", "ll", "graphs"],
+                         help="Purge level (default: cache)")
+    p_purge.add_argument("--all-cache", action="store_true",
+                         help="Wipe entire cache/ directory (graphs preserved)")
+
+    # --- manifest ---
+    p_manifest = subparsers.add_parser("manifest", help="Generate a training manifest")
+    p_manifest.add_argument("--output", required=True,
+                             help="Output path for the manifest JSON")
+    p_manifest.add_argument("--types", default=None,
+                             help="Comma-separated kernel types to include (default: all)")
+    p_manifest.add_argument("--min-archive", type=int, default=None)
+    p_manifest.add_argument("--max-archive", type=int, default=None)
+    p_manifest.add_argument("--no-labels", action="store_true",
+                             help="Include projects without labels")
+
+    # --- status ---
+    p_status = subparsers.add_parser("status", help="Show registry summary")
+    p_status.add_argument("--list-manifests", action="store_true",
+                           help="Also list available manifests")
+
+    # --- retry ---
+    p_retry = subparsers.add_parser("retry", help="Retry failed projects")
+    p_retry.add_argument("--type", default="all",
+                          help="Kernel type(s) or 'all'")
+
+    # --- init-config ---
+    p_init = subparsers.add_parser("init-config",
+                                    help="Write a default config.json to disk")
+    p_init.add_argument("--output", default="config.json")
+
+    # -----------------------------------------------------------------------
+    args = parser.parse_args()
+
+    # Special case: init-config doesn't need a config to exist yet
+    if args.command == "init-config":
+        cfg = Config()
+        cfg.to_file(args.output)
+        print(f"Default config written to {args.output}")
+        print("Edit it to set clang_binary, programl_binary, data_dir, etc.")
+        return
+
+    # Load config
+    cfg_path = Path(args.config)
+    if cfg_path.exists():
+        cfg = Config.from_file(str(cfg_path))
+    else:
+        print(f"[INFO] No config.json found at {cfg_path}, using defaults.")
+        cfg = Config()
+
+    cfg.ensure_dirs()
+    registry = Registry(cfg.registry_path)
+
+    # Dispatch
+    dispatch = {
+        "fetch": cmd_fetch,
+        "purge": cmd_purge,
+        "manifest": cmd_manifest,
+        "status": cmd_status,
+        "retry": cmd_retry,
+    }
+    dispatch[args.command](args, cfg, registry)
+
+
+if __name__ == "__main__":
+    main()
