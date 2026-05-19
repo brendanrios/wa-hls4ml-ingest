@@ -55,6 +55,7 @@ class LabelStore:
 
         for path in json_paths:
             with open(path) as f:
+                print(f"Loading labels from {path}...")
                 rows = json.load(f)
 
             if isinstance(rows, dict):

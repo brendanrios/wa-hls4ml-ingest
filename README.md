@@ -78,34 +78,3 @@ python -m hls4ml_pipeline purge --all-cache
 ```bash
 python -m hls4ml_pipeline retry --type 2layer
 ```
-
-## Training
-```python
-from hls4ml_pipeline.dataset import HLS4MLDataset
-from torch_geometric.loader import DataLoader
-
-ds = HLS4MLDataset(
-    "data/manifests/v1.json",
-    label_keys=["lut", "ff", "dsp", "latency_cycles"],
-    pyg_mode=True,
-)
-loader = DataLoader(ds, batch_size=64, shuffle=True, num_workers=8, pin_memory=True)
-```
-
-## Swapping Tools
-
-All tool paths and flags are in `config.json`. To switch from system clang to Bambu's:
-```json
-{ "clang_binary": "/opt/bambu/bin/clang++-16" }
-```
-
-To switch to your custom ProGraML binary:
-```json
-{
-  "programl_binary": "/path/to/llvm2graph",
-  "programl_to_json_binary": "/path/to/graph2json",
-  "use_programl_python": false
-}
-```
-
-No Python code needs to change.

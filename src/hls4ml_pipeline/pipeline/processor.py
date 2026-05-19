@@ -125,9 +125,9 @@ def _process_projects_parallel(
         project_name = inner_tarball.stem.replace(".tar", "")
         rec = registry.get_project(type_, n, project_name)
 
-        # Skip if already READY and not forcing
-        if not force and rec and rec["status"] == "READY":
-            return "skipped"
+        # # Skip if already READY and not forcing
+        # if not force and rec and rec["status"] == "READY":
+        #     return "skipped"
 
         try:
             # Extract inner project
@@ -166,10 +166,9 @@ def _process_projects_parallel(
                         label=label,
                     )
                 else:
-                    # Graph saved but no label — still mark READY, label later
-                    registry.update_project(type_, n, project_name, status="READY")
+                    registry.update_project(type_, n, project_name, status="UNLABELED")
             else:
-                registry.update_project(type_, n, project_name, status="READY")
+                registry.update_project(type_, n, project_name, status="UNLABELED")
 
             # Optionally clean up .ll
             if cfg.delete_ll_after_graph and ll_path.exists():

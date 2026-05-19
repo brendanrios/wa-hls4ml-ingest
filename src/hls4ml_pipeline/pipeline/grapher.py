@@ -53,8 +53,8 @@ def graph_project(
             return Path(gp)
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    kernel_name = rec.get("kernel_name")
-    graph_path = output_dir / f"{kernel_name}.json"
+    # kernel_name = rec.get("kernel_name")
+    graph_path = output_dir / f"{project_name}.json"
 
     print(f"    [graph] {project_name}")
     t0 = time.time()

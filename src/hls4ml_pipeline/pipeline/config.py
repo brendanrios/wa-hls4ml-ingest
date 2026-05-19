@@ -114,7 +114,7 @@ class Config:
         return self.extracted_dir / type_ / f"archive_{n}"
 
     def archive_url(self, type_: str, n: int) -> str:
-        return f"{self.hf_base_url}/{type_}/archive_{n}.tar.gz"
+        return f"{self.hf_base_url}/{type_}/{type_}_archive_{n}.tar.gz"
 
     # -----------------------------------------------------------------------
     # Serialization

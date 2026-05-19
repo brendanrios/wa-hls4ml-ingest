@@ -66,6 +66,26 @@ def parse_types(s: str) -> list[str]:
     return [t.strip() for t in s.split(",")]
 
 
+LABEL_TYPE_FILENAME_KEYWORDS = {
+    "2layer": ["2layer"],
+    "3layer": ["3layer"],
+    "conv1d": ["conv1d"],
+    "conv2d": ["conv2d"],
+    "dense_latency": ["latency"],
+    "dense_resource": ["resource"],
+    "exemplar": ["exemplar"],
+}
+
+
+def label_file_matches_types(path: Path, types: list[str]) -> bool:
+    """Return True if the file name matches one of the requested label types."""
+    name = path.name.lower()
+    keywords = set()
+    for type_ in types:
+        keywords.update(LABEL_TYPE_FILENAME_KEYWORDS.get(type_, [type_.lower()]))
+    return any(keyword in name for keyword in keywords)
+
+
 # ---------------------------------------------------------------------------
 # Command implementations
 # ---------------------------------------------------------------------------
@@ -77,10 +97,32 @@ def cmd_fetch(args, cfg: Config, registry: Registry):
     # Load label store if provided
     label_store = None
     if args.labels:
+        label_paths: list[str] = []
+        for label_arg in args.labels:
+            label_root = Path(label_arg)
+            if label_root.is_dir():
+                matched_files = [
+                    path for path in sorted(label_root.rglob("*.json"))
+                    if label_file_matches_types(path, types)
+                ]
+                label_paths.extend(str(path) for path in matched_files)
+            elif label_root.is_file() and label_root.suffix.lower() == ".json":
+                if label_file_matches_types(label_root, types):
+                    label_paths.append(str(label_root))
+                else:
+                    print(
+                        f"[INFO] Skipping label file {label_root} because it does not match requested types {types}"
+                    )
+            else:
+                raise FileNotFoundError(f"Label path not found or not a JSON file: {label_root}")
+
+        if not label_paths:
+            raise FileNotFoundError(
+                f"No JSON label files matching types {types} found in provided label paths: {args.labels}"
+            )
+
         print(f"Loading labels from {args.labels}...")
-        label_store = LabelStore.from_json(
-            args.labels,
-        )
+        label_store = LabelStore.from_json(label_paths)
         print(f"  Loaded {len(label_store)} label entries")
 
     total_summary = {"total": 0, "ready": 0, "failed": 0, "skipped": 0}
@@ -205,7 +247,7 @@ def main():
     p_fetch.add_argument("--labels",
                          nargs="+",          # one or more values
                          default=None,
-                         help="Path(s) to label JSON file(s)")
+                         help="Path(s) to label JSON file(s) or directories containing them")
     p_fetch.add_argument("--label-name-col", default="project_name",
                          help="Column in CSV that holds the project name")
     p_fetch.add_argument("--force", action="store_true",
