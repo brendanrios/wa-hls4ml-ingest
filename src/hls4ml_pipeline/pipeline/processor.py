@@ -24,6 +24,7 @@ from .downloader import (
 )
 from .compiler import compile_project_to_ll
 from .grapher import graph_project
+from .force import ForceOptions
 from .labels import LabelStore, attach_label_to_graph
 from .registry import Registry
 
@@ -38,7 +39,7 @@ def process_archive(
     cfg: Config,
     registry: Registry,
     label_store: Optional[LabelStore] = None,
-    force: bool = False,
+    force: ForceOptions = ForceOptions(),
 ) -> dict:
     """
     Run the full pipeline for (type_, n).
@@ -56,14 +57,16 @@ def process_archive(
 
     # --- Stage 1: Download ---
     try:
-        download_archive(type_, n, cfg, registry, force=force)
+        download_archive(type_, n, cfg, registry, force=force.download)
     except Exception as e:
         print(f"  [ERROR] Download failed: {e}")
         return {"total": 0, "ready": 0, "failed": 1, "skipped": 0}
 
     # --- Stage 2: Extract outer archive ---
     try:
-        extract_dir = extract_outer_archive(type_, n, cfg, registry, force=force)
+        extract_dir = extract_outer_archive(
+            type_, n, cfg, registry, force=force.download
+        )
     except Exception as e:
         print(f"  [ERROR] Extraction failed: {e}")
         return {"total": 0, "ready": 0, "failed": 1, "skipped": 0}
@@ -77,7 +80,20 @@ def process_archive(
         registry.update_archive(type_, n, status="READY")
         return {"total": 0, "ready": 0, "failed": 0, "skipped": 0}
 
-    # --- Stage 4: Process each project (parallel) ---
+    # --- Stage 4: Delete past graphs when downstream stages are forced ---
+    archive_rec = registry.get_archive(type_, n)
+    should_purge_graphs = (
+        force.download
+        or force.graph
+        or force.compile
+        or force.extract_inner
+        or (archive_rec and archive_rec["status"] != "READY")
+    )
+    if should_purge_graphs:
+        print(f"  [purge] deleting past graphs of archive {type_}/archive_{n}")
+        _rmdir_safe(cfg.graphs_path_for(type_, n))
+
+    # --- Stage 5: Process each project (parallel) ---
     output_dir = cfg.graphs_path_for(type_, n)
     results = _process_projects_parallel(
         type_=type_,
@@ -116,7 +132,7 @@ def _process_projects_parallel(
     cfg: Config,
     registry: Registry,
     label_store: Optional[LabelStore],
-    force: bool,
+    force: ForceOptions,
 ) -> dict:
     summary = {"total": len(inner_archives), "ready": 0, "failed": 0, "skipped": 0}
 
@@ -125,52 +141,77 @@ def _process_projects_parallel(
         project_name = inner_tarball.stem.replace(".tar", "")
         rec = registry.get_project(type_, n, project_name)
 
-        # # Skip if already READY and not forcing
-        # if not force and rec and rec["status"] == "READY":
-        #     return "skipped"
+        if not _should_process_project(rec, force, label_store):
+            return "skipped"
 
         try:
-            # Extract inner project
-            project_dir = extract_inner_archive(
-                inner_tarball,
-                dest_dir=extract_dir / "projects",
+            if label_store:
+                label = label_store.get(project_name)
+                if not label.get("lut"): # lut as proxy for successful synthesis
+                    print(f"    [WARN] Project {project_name} has no synthesis label, skipping...")
+                    registry.update_project(type_, n, project_name, status="INVALID")
+                    return "skipped"
+
+            if force.label and not force.any_project:
+                return _relabel_only(
+                    type_, n, project_name, rec, label_store, registry
+                )
+
+            project_dir = _resolve_project_dir(
+                rec=rec,
+                inner_tarball=inner_tarball,
+                extract_dir=extract_dir,
+                force=force,
             )
-            
-            # Register project if not already
+
             if rec is None:
                 registry.register_project(type_, n, project_name)
+                rec = registry.get_project(type_, n, project_name)
 
-            # Set kernel name
-            kernel_name = project_dir.resolve().name  # e.g. "dense_8_80_64_4b_rf4093" 
+            kernel_name = project_dir.resolve().name
             registry.update_project(type_, n, project_name, kernel_name=kernel_name)
-            
-            # Compile → .ll
-            ll_path = compile_project_to_ll(
-                type_, n, project_name, project_dir, cfg, registry
+
+            ll_path = _resolve_ll_path(
+                type_=type_,
+                n=n,
+                project_name=project_name,
+                project_dir=project_dir,
+                rec=rec,
+                cfg=cfg,
+                registry=registry,
+                force=force,
             )
 
-            # Graph → .json
-            graph_path = graph_project(
-                type_, n, project_name, ll_path, output_dir, cfg, registry
+            graph_path = _resolve_graph_path(
+                type_=type_,
+                n=n,
+                project_name=project_name,
+                ll_path=ll_path,
+                output_dir=output_dir,
+                rec=rec,
+                cfg=cfg,
+                registry=registry,
+                force=force,
             )
 
-            # Attach label if available
             if label_store:
                 label = label_store.get(project_name)
                 if label:
-                    print(f"    [label] Attaching label to graph: {label}")
-                    attach_label_to_graph(graph_path, label)
-                    registry.update_project(
-                        type_, n, project_name,
-                        status="READY",
-                        label=label,
-                    )
+                    if force.label or rec.get("status") != "READY" or not rec.get("label"):
+                        print(f"    [label] Attaching label to graph: {label}")
+                        attach_label_to_graph(graph_path, label)
+                        registry.update_project(
+                            type_, n, project_name,
+                            status="READY",
+                            label=label,
+                        )
+                    else:
+                        registry.update_project(type_, n, project_name, status="READY")
                 else:
                     registry.update_project(type_, n, project_name, status="UNLABELED")
             else:
                 registry.update_project(type_, n, project_name, status="UNLABELED")
 
-            # Optionally clean up .ll
             if cfg.delete_ll_after_graph and ll_path.exists():
                 ll_path.unlink()
 
@@ -194,6 +235,148 @@ def _process_projects_parallel(
             summary[result] += 1
 
     return summary
+
+
+# ---------------------------------------------------------------------------
+# Stage helpers
+# ---------------------------------------------------------------------------
+
+def _should_process_project(
+    rec: Optional[dict],
+    force: ForceOptions,
+    label_store: Optional[LabelStore],
+) -> bool:
+    if force.any_project or force.label or force.download:
+        return True
+    if rec is None:
+        return True
+    if rec["status"] != "READY":
+        return True
+    if label_store and rec["status"] == "UNLABELED":
+        return True
+    return False
+
+
+def _relabel_only(
+    type_: str,
+    n: int,
+    project_name: str,
+    rec: Optional[dict],
+    label_store: Optional[LabelStore],
+    registry: Registry,
+) -> str:
+    if label_store is None:
+        raise RuntimeError("label_store required for relabel")
+
+    label = label_store.get(project_name)
+    if not label:
+        print(f"    [WARN] Project {project_name} has no label, skipping...")
+        registry.update_project(type_, n, project_name, status="INVALID")
+        return "skipped"
+
+    graph_path = _existing_graph_path(rec, project_name)
+    if graph_path is None:
+        raise RuntimeError(
+            f"Project {project_name} has no graph to relabel; run graph stage first"
+        )
+
+    print(f"    [label] Re-attaching label to graph: {label}")
+    attach_label_to_graph(graph_path, label)
+    registry.update_project(
+        type_, n, project_name,
+        status="READY",
+        label=label,
+    )
+    return "ready"
+
+
+def _resolve_project_dir(
+    rec: Optional[dict],
+    inner_tarball: Path,
+    extract_dir: Path,
+    force: ForceOptions,
+) -> Path:
+    projects_dir = extract_dir / "projects"
+
+    if force.extract_inner:
+        return extract_inner_archive(
+            inner_tarball,
+            dest_dir=projects_dir,
+            force=True,
+        )
+
+    if rec and rec.get("project_dir"):
+        project_dir = Path(rec["project_dir"])
+        if project_dir.exists():
+            return project_dir
+
+    return extract_inner_archive(
+        inner_tarball,
+        dest_dir=projects_dir,
+        force=False,
+    )
+
+
+def _resolve_ll_path(
+    type_: str,
+    n: int,
+    project_name: str,
+    project_dir: Path,
+    rec: Optional[dict],
+    cfg: Config,
+    registry: Registry,
+    force: ForceOptions,
+) -> Path:
+    if force.compile:
+        return compile_project_to_ll(
+            type_, n, project_name, project_dir, cfg, registry, force=True
+        )
+
+    if rec and rec.get("ll_path"):
+        ll_path = Path(rec["ll_path"])
+        if ll_path.exists():
+            return ll_path
+
+    default_ll = project_dir / cfg.ll_output_filename
+    if default_ll.exists():
+        return default_ll
+
+    return compile_project_to_ll(
+        type_, n, project_name, project_dir, cfg, registry, force=False
+    )
+
+
+def _resolve_graph_path(
+    type_: str,
+    n: int,
+    project_name: str,
+    ll_path: Path,
+    output_dir: Path,
+    rec: Optional[dict],
+    cfg: Config,
+    registry: Registry,
+    force: ForceOptions,
+) -> Path:
+    if force.graph:
+        return graph_project(
+            type_, n, project_name, ll_path, output_dir, cfg, registry, force=True
+        )
+
+    existing = _existing_graph_path(rec, project_name)
+    if existing is not None:
+        return existing
+
+    return graph_project(
+        type_, n, project_name, ll_path, output_dir, cfg, registry, force=False
+    )
+
+
+def _existing_graph_path(rec: Optional[dict], project_name: str) -> Optional[Path]:
+    if rec and rec.get("graph_path"):
+        graph_path = Path(rec["graph_path"])
+        if graph_path.exists():
+            return graph_path
+    return None
 
 
 # ---------------------------------------------------------------------------

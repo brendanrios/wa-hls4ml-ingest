@@ -8,6 +8,7 @@ independently.
 """
 
 import os
+import shutil
 import tarfile
 import time
 import urllib.request
@@ -43,10 +44,12 @@ def download_archive(
     if not force:
         rec = registry.get_archive(type_, n)
         if rec["status"] in ("DOWNLOADED", "EXTRACTED", "READY"):
-            existing = rec.get("tarball_path")
-            if existing and Path(existing).exists():
-                print(f"  [skip] {type_}/archive_{n} already downloaded")
-                return Path(existing)
+            # existing = rec.get("tarball_path")
+            # if existing and Path(existing).exists():
+            #     print(f"  [skip] {type_}/archive_{n} already downloaded")
+            #     return Path(existing)
+            print(f"  [skip] {type_}/archive_{n} already downloaded")
+            return Path(rec["tarball_path"]) if rec.get("tarball_path") else None
 
     url = cfg.archive_url(type_, n)
     dest = cfg.tarball_path_for(type_, n)
@@ -111,11 +114,13 @@ def extract_outer_archive(
 
     extract_dir = cfg.extract_path_for(type_, n)
 
-    if not force and rec["status"] in ("EXTRACTED", "READY") and extract_dir.exists():
+    if not force and rec["status"] in ("EXTRACTED", "READY"): # and extract_dir.exists():
         print(f"  [skip] {type_}/archive_{n} already extracted")
         return extract_dir
 
     tarball = Path(rec["tarball_path"])
+    if force and extract_dir.exists():
+        shutil.rmtree(extract_dir)
     extract_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"  [extract] {tarball.name} → {extract_dir}")
@@ -149,7 +154,11 @@ def list_inner_archives(extract_dir: Path) -> list[Path]:
     return sorted(extract_dir.glob("*.tar.gz"))
 
 
-def extract_inner_archive(inner_tarball: Path, dest_dir: Path) -> Path:
+def extract_inner_archive(
+    inner_tarball: Path,
+    dest_dir: Path,
+    force: bool = False,
+) -> Path:
     """
     Extract a single inner project tarball into dest_dir.
 
@@ -174,9 +183,11 @@ def extract_inner_archive(inner_tarball: Path, dest_dir: Path) -> Path:
     root_folder = next(iter(top_levels))
     project_path = dest_dir / root_folder
 
-    # Skip if already extracted
     if project_path.exists():
-        return project_path
+        if force:
+            shutil.rmtree(project_path)
+        else:
+            return project_path
 
     with tarfile.open(inner_tarball, "r:gz") as tar:
         tar.extractall(path=dest_dir)

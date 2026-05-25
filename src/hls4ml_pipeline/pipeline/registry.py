@@ -22,7 +22,7 @@ from typing import Optional
 # ---------------------------------------------------------------------------
 
 ARCHIVE_STATES = ["REGISTERED", "DOWNLOADED", "EXTRACTED", "READY", "FAILED", "DELETED"]
-PROJECT_STATES = ["PENDING", "COMPILED", "GRAPHED", "UNLABELED", "READY", "FAILED"]
+PROJECT_STATES = ["PENDING", "COMPILED", "GRAPHED", "UNLABELED", "READY", "FAILED", "INVALID"]
 
 KERNEL_TYPES = [
     "2layer", "3layer", "conv1d", "conv2d",

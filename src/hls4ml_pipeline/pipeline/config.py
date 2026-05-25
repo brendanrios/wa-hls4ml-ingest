@@ -30,11 +30,12 @@ class Config:
     # Clang used for LLVM IR emission.
     # Swap to Vitis's clang or Bambu's clang by changing this one field.
     clang_binary: str = "clang++-16"
+    #clang_binary: str = "/opt/Xilinx/2025.2/lnx64/tools/clang-16/bin/clang"
 
     # ProGraML IR-to-graph binary (your custom build).
     # If using the Python library instead, set to None and flip use_programl_python=True.
-    programl_binary: Optional[str] = "/home/brend/projects/ir_parsing/ProGraML/bazel-bin/programl/bin/llvm2graph-16"          # e.g. "/usr/local/bin/llvm2graph"
-    programl_to_json_binary: Optional[str] = "/home/brend/projects/ir_parsing/ProGraML/bazel-bin/programl/bin/graph2json"  # e.g. "/usr/local/bin/graph2json"
+    programl_binary: Optional[str] = "/home/brend/projects/ir_parsing/ProGraML/bazel-bin/programl/bin/llvm2graph-16"
+    programl_to_json_binary: Optional[str] = "/home/brend/projects/ir_parsing/ProGraML/bazel-bin/programl/bin/graph2json"
     use_programl_python: bool = False               # fallback: use `import programl`
 
     # -----------------------------------------------------------------------
@@ -68,7 +69,7 @@ class Config:
     num_workers: int = 4
 
     # Whether to delete tarballs after extraction.
-    delete_tarballs_after_extract: bool = False
+    delete_tarballs_after_extract: bool = True
 
     # Whether to delete extracted C++ source after compilation.
     delete_source_after_compile: bool = False

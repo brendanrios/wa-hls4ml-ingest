@@ -34,6 +34,7 @@ def graph_project(
     output_dir: Path,
     cfg: Config,
     registry: Registry,
+    force: bool = False,
 ) -> Path:
     """
     Convert a .ll file to a ProGraML graph JSON.
@@ -47,7 +48,7 @@ def graph_project(
         raise RuntimeError(f"Project {project_name} not in registry; compile first")
 
     # Already graphed?
-    if rec["status"] in ("GRAPHED", "READY"):
+    if not force and rec["status"] in ("GRAPHED", "READY"):
         gp = rec.get("graph_path")
         if gp and Path(gp).exists():
             return Path(gp)

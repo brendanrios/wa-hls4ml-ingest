@@ -31,6 +31,7 @@ from ..pipeline.processor import process_archive
 from ..pipeline.purge import purge_archive, purge_cache_dir
 from ..pipeline.manifest import generate_manifest, manifest_info, load_manifest
 from ..pipeline.labels import LabelStore
+from ..pipeline.force import ForceOptions
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +128,15 @@ def cmd_fetch(args, cfg: Config, registry: Registry):
 
     total_summary = {"total": 0, "ready": 0, "failed": 0, "skipped": 0}
 
+    force = ForceOptions.from_cli(
+        force_all=args.force,
+        force_download=args.force_download,
+        force_extract_inner=args.force_extract_inner,
+        force_recompile=args.force_recompile,
+        force_regraph=args.force_regraph,
+        force_relabel=args.force_relabel,
+    )
+
     for type_ in types:
         for n in archives:
             summary = process_archive(
@@ -135,7 +145,7 @@ def cmd_fetch(args, cfg: Config, registry: Registry):
                 cfg=cfg,
                 registry=registry,
                 label_store=label_store,
-                force=args.force,
+                force=force,
             )
             for k in total_summary:
                 total_summary[k] += summary.get(k, 0)
@@ -250,8 +260,42 @@ def main():
                          help="Path(s) to label JSON file(s) or directories containing them")
     p_fetch.add_argument("--label-name-col", default="project_name",
                          help="Column in CSV that holds the project name")
-    p_fetch.add_argument("--force", action="store_true",
-                         help="Reprocess even if already done")
+    force_group = p_fetch.add_argument_group(
+        "force options",
+        "Re-run specific pipeline stages. Each flag only forces its own stage; "
+        "earlier stages still run when needed but reuse cached artifacts unless "
+        "their force flag is also set.",
+    )
+    force_group.add_argument(
+        "--force",
+        action="store_true",
+        help="Force all stages (equivalent to all --force-* flags below)",
+    )
+    force_group.add_argument(
+        "--force-download",
+        action="store_true",
+        help="Re-download the outer archive tarball",
+    )
+    force_group.add_argument(
+        "--force-extract-inner",
+        action="store_true",
+        help="Re-extract inner project archives",
+    )
+    force_group.add_argument(
+        "--force-recompile",
+        action="store_true",
+        help="Re-compile projects to LLVM IR",
+    )
+    force_group.add_argument(
+        "--force-regraph",
+        action="store_true",
+        help="Re-build ProGraML graphs",
+    )
+    force_group.add_argument(
+        "--force-relabel",
+        action="store_true",
+        help="Re-attach synthesis labels to existing graphs",
+    )
 
     # --- purge ---
     p_purge = subparsers.add_parser("purge", help="Delete local files to free space")

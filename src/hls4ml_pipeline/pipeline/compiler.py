@@ -26,6 +26,7 @@ def compile_project_to_ll(
     project_dir: Path,
     cfg: Config,
     registry: Registry,
+    force: bool = False,
 ) -> Path:
     """
     Compile a single HLS4ML project to LLVM IR (.ll).
@@ -37,8 +38,7 @@ def compile_project_to_ll(
     rec = registry.get_project(type_, n, project_name)
 
     # Check if already compiled
-    rec = registry.get_project(type_, n, project_name)
-    if rec["status"] in ("COMPILED", "GRAPHED", "READY"):
+    if not force and rec and rec["status"] in ("COMPILED", "GRAPHED", "READY"):
         ll = rec.get("ll_path")
         if ll and Path(ll).exists():
             return Path(ll)
