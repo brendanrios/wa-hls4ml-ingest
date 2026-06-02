@@ -61,10 +61,14 @@ class Registry:
     # ------------------------------------------------------------------
 
     def _load(self) -> dict:
-        if self.path.exists():
+        if not self.path.exists():
+            return {"archives": {}, "projects": {}}
+        try:
             with open(self.path) as f:
                 return json.load(f)
-        return {"archives": {}, "projects": {}}
+        except json.JSONDecodeError as e:
+            raise RegistryCorruptedError(self.path, e) from e
+
 
     def _save(self):
         """Atomic write via temp file."""
@@ -220,3 +224,15 @@ class Registry:
             "total_archives": len(archives),
             "total_projects": len(projects),
         }
+
+
+class RegistryCorruptedError(RuntimeError):
+    """Raised when registry.json exists but cannot be parsed."""
+
+    def __init__(self, path: Path, cause: Exception):
+        self.path = Path(path)
+        self.cause = cause
+        super().__init__(
+            f"Registry at {path} is corrupted ({cause}). "
+            f"Recover with: python -m hls4ml_pipeline reconstruct-registry"
+        )

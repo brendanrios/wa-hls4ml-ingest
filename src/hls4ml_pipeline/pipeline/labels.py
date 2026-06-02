@@ -62,7 +62,11 @@ class LabelStore:
                 rows = rows.values()
 
             for row in rows:
-                name = row["meta_data"]["artifacts_file"].removesuffix(".tar.gz")
+                try:
+                    name = row["meta_data"]["artifacts_file"].removesuffix(".tar.gz")
+                except TypeError:
+                    print(f"Error getting label information from {row}")
+                    continue
 
                 labels = {}
                 for key in VITIS_LABEL_COLUMNS.keys():

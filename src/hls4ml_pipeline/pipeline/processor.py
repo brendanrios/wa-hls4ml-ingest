@@ -55,39 +55,65 @@ def process_archive(
     if not registry.archive_exists(type_, n):
         registry.register_archive(type_, n)
 
-    # --- Stage 1: Download ---
-    try:
-        download_archive(type_, n, cfg, registry, force=force.download)
-    except Exception as e:
-        print(f"  [ERROR] Download failed: {e}")
-        return {"total": 0, "ready": 0, "failed": 1, "skipped": 0}
+    if force.relabel_only and label_store is None:
+        raise RuntimeError("--force-relabel requires --labels")
 
-    # --- Stage 2: Extract outer archive ---
-    try:
-        extract_dir = extract_outer_archive(
-            type_, n, cfg, registry, force=force.download
-        )
-    except Exception as e:
-        print(f"  [ERROR] Extraction failed: {e}")
-        return {"total": 0, "ready": 0, "failed": 1, "skipped": 0}
+    extract_dir: Optional[Path] = None
+    if not force.relabel_only:
+        # --- Stage 1: Download ---
+        try:
+            download_archive(type_, n, cfg, registry, force=force.download)
+        except Exception as e:
+            print(f"  [ERROR] Download failed: {e}")
+            return {"total": 0, "ready": 0, "failed": 1, "skipped": 0}
 
-    # --- Stage 3: Enumerate inner project archives ---
-    inner_archives = list_inner_archives(extract_dir)
-    print(f"  Found {len(inner_archives)} projects in archive")
+        # --- Stage 2: Extract outer archive ---
+        try:
+            extract_dir = extract_outer_archive(
+                type_, n, cfg, registry, force=force.download
+            )
+        except Exception as e:
+            print(f"  [ERROR] Extraction failed: {e}")
+            return {"total": 0, "ready": 0, "failed": 1, "skipped": 0}
+
+    # --- Stage 3: Work items (inner tarballs, or graph JSONs when relabelling) ---
+    inner_archives = (
+        list_inner_archives(extract_dir) if extract_dir is not None else []
+    )
+    if not inner_archives and force.relabel_only:
+        graphs_dir = cfg.graphs_path_for(type_, n)
+        names = [p["name"] for p in registry.projects_for_archive(type_, n)]
+        if not names and graphs_dir.exists():
+            inner_archives = sorted(graphs_dir.glob("*.json"))
+        else:
+            inner_archives = [
+                graphs_dir / f"{name}.json"
+                for name in names
+                if (graphs_dir / f"{name}.json").exists()
+            ]
+        print(f"  Relabelling {len(inner_archives)} existing graph(s)")
+    else:
+        print(f"  Found {len(inner_archives)} projects in archive")
 
     if not inner_archives:
-        print("  [WARN] No inner archives found — check extract_dir contents")
+        print("  [WARN] No projects to process — check extract_dir or graphs dir")
         registry.update_archive(type_, n, status="READY")
         return {"total": 0, "ready": 0, "failed": 0, "skipped": 0}
+
+    if extract_dir is None:
+        extract_dir = cfg.extract_path_for(type_, n)
 
     # --- Stage 4: Delete past graphs when downstream stages are forced ---
     archive_rec = registry.get_archive(type_, n)
     should_purge_graphs = (
-        force.download
-        or force.graph
-        or force.compile
-        or force.extract_inner
-        or (archive_rec and archive_rec["status"] != "READY")
+        not force.relabel_only
+        and (
+            force.download
+            or force.graph
+            or force.compile
+            or force.extract_inner
+            or (archive_rec and archive_rec["status"] != "READY")
+        )
     )
     if should_purge_graphs:
         print(f"  [purge] deleting past graphs of archive {type_}/archive_{n}")
@@ -111,7 +137,7 @@ def process_archive(
     registry.update_archive(type_, n, status="READY")
 
     # --- Cleanup intermediate files if configured ---
-    if cfg.delete_source_after_compile:
+    if not force.relabel_only and cfg.delete_source_after_compile:
         _rmdir_safe(extract_dir)
         print(f"  [purge] deleted extracted source dir")
 
@@ -136,15 +162,19 @@ def _process_projects_parallel(
 ) -> dict:
     summary = {"total": len(inner_archives), "ready": 0, "failed": 0, "skipped": 0}
 
-    def process_one(inner_tarball: Path) -> str:
+    def process_one(project_ref: Path) -> str:
         """Returns 'ready', 'failed', or 'skipped'."""
-        project_name = inner_tarball.stem.replace(".tar", "")
+        project_name = _project_name_from_ref(project_ref)
         rec = registry.get_project(type_, n, project_name)
 
         if not _should_process_project(rec, force, label_store):
             return "skipped"
 
         try:
+            if rec is None:
+                registry.register_project(type_, n, project_name)
+                rec = registry.get_project(type_, n, project_name)
+            
             if label_store:
                 label = label_store.get(project_name)
                 if not label.get("lut"): # lut as proxy for successful synthesis
@@ -152,21 +182,17 @@ def _process_projects_parallel(
                     registry.update_project(type_, n, project_name, status="INVALID")
                     return "skipped"
 
-            if force.label and not force.any_project:
+            if force.relabel_only:
                 return _relabel_only(
-                    type_, n, project_name, rec, label_store, registry
+                    type_, n, project_name, rec, label_store, registry, cfg=cfg
                 )
 
             project_dir = _resolve_project_dir(
                 rec=rec,
-                inner_tarball=inner_tarball,
+                inner_tarball=project_ref,
                 extract_dir=extract_dir,
                 force=force,
             )
-
-            if rec is None:
-                registry.register_project(type_, n, project_name)
-                rec = registry.get_project(type_, n, project_name)
 
             kernel_name = project_dir.resolve().name
             registry.update_project(type_, n, project_name, kernel_name=kernel_name)
@@ -229,7 +255,7 @@ def _process_projects_parallel(
 
     workers = min(cfg.num_workers, len(inner_archives))
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(process_one, ia): ia for ia in inner_archives}
+        futures = {pool.submit(process_one, ref): ref for ref in inner_archives}
         for future in as_completed(futures):
             result = future.result()
             summary[result] += 1
@@ -240,6 +266,12 @@ def _process_projects_parallel(
 # ---------------------------------------------------------------------------
 # Stage helpers
 # ---------------------------------------------------------------------------
+
+def _project_name_from_ref(ref: Path) -> str:
+    if ref.suffix == ".json":
+        return ref.stem
+    return ref.stem.replace(".tar", "")
+
 
 def _should_process_project(
     rec: Optional[dict],
@@ -264,6 +296,8 @@ def _relabel_only(
     rec: Optional[dict],
     label_store: Optional[LabelStore],
     registry: Registry,
+    *,
+    cfg: Optional[Config] = None,
 ) -> str:
     if label_store is None:
         raise RuntimeError("label_store required for relabel")
@@ -274,7 +308,8 @@ def _relabel_only(
         registry.update_project(type_, n, project_name, status="INVALID")
         return "skipped"
 
-    graph_path = _existing_graph_path(rec, project_name)
+    graphs_dir = cfg.graphs_path_for(type_, n) if cfg else None
+    graph_path = _existing_graph_path(rec, project_name, graphs_dir=graphs_dir)
     if graph_path is None:
         raise RuntimeError(
             f"Project {project_name} has no graph to relabel; run graph stage first"
@@ -286,6 +321,7 @@ def _relabel_only(
         type_, n, project_name,
         status="READY",
         label=label,
+        graph_path=str(graph_path),
     )
     return "ready"
 
@@ -362,7 +398,7 @@ def _resolve_graph_path(
             type_, n, project_name, ll_path, output_dir, cfg, registry, force=True
         )
 
-    existing = _existing_graph_path(rec, project_name)
+    existing = _existing_graph_path(rec, project_name, graphs_dir=output_dir)
     if existing is not None:
         return existing
 
@@ -371,11 +407,20 @@ def _resolve_graph_path(
     )
 
 
-def _existing_graph_path(rec: Optional[dict], project_name: str) -> Optional[Path]:
+def _existing_graph_path(
+    rec: Optional[dict],
+    project_name: str,
+    *,
+    graphs_dir: Optional[Path] = None,
+) -> Optional[Path]:
     if rec and rec.get("graph_path"):
         graph_path = Path(rec["graph_path"])
         if graph_path.exists():
             return graph_path
+    if graphs_dir is not None:
+        candidate = graphs_dir / f"{project_name}.json"
+        if candidate.exists():
+            return candidate
     return None
 
 

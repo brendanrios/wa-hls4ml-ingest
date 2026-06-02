@@ -8,6 +8,9 @@ Stages (in order):
 
 Each flag only forces its own stage; earlier stages still run when needed
 but reuse existing artifacts unless their force flag is also set.
+
+``--force-relabel`` alone (no other force flags) skips download, extract,
+compile, and graph; it only re-attaches labels to existing ``.json`` graphs.
 """
 
 from __future__ import annotations
@@ -32,6 +35,16 @@ class ForceOptions:
     @property
     def any_project(self) -> bool:
         return any((self.extract_inner, self.compile, self.graph, self.label))
+
+    @property
+    def relabel_only(self) -> bool:
+        """Re-attach labels to existing graphs; skip download/compile/graph."""
+        return self.label and not (
+            self.download,
+            self.extract_inner,
+            self.compile,
+            self.graph,
+        )
 
     @classmethod
     def all(cls) -> ForceOptions:

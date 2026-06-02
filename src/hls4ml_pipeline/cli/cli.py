@@ -26,12 +26,13 @@ import sys
 from pathlib import Path
 
 from ..pipeline.config import Config
-from ..pipeline.registry import Registry, KERNEL_TYPES
+from ..pipeline.registry import Registry, KERNEL_TYPES, RegistryCorruptedError
 from ..pipeline.processor import process_archive
 from ..pipeline.purge import purge_archive, purge_cache_dir
 from ..pipeline.manifest import generate_manifest, manifest_info, load_manifest
 from ..pipeline.labels import LabelStore
 from ..pipeline.force import ForceOptions
+from ..pipeline.reconstruct import reconstruct_registry
 
 
 # ---------------------------------------------------------------------------
@@ -75,6 +76,7 @@ LABEL_TYPE_FILENAME_KEYWORDS = {
     "dense_latency": ["latency"],
     "dense_resource": ["resource"],
     "exemplar": ["exemplar"],
+    "rule4ml": ["2_20"],
 }
 
 
@@ -207,6 +209,24 @@ def cmd_status(args, cfg: Config, registry: Registry):
                       f"filters={info['filters']})")
 
 
+def cmd_reconstruct(args, cfg: Config):
+    """Rebuild registry.json by scanning the data directory.
+
+    Does not require an existing (or readable) registry.
+    """
+    output = Path(args.output) if args.output else cfg.registry_path
+    reconstruct_registry(
+        cfg=cfg,
+        output_path=output,
+        backup=not args.no_backup,
+        dry_run=args.dry_run,
+        probe_tarballs=args.probe_tarballs,
+        extract_labels=not args.fast_labels,
+        workers=args.workers,
+        verbose=True,
+    )
+
+
 def cmd_retry(args, cfg: Config, registry: Registry):
     """Re-process all FAILED projects (optionally filtered by type)."""
     type_filter = args.type if args.type != "all" else None
@@ -335,6 +355,50 @@ def main():
                                     help="Write a default config.json to disk")
     p_init.add_argument("--output", default="config.json")
 
+    # --- reconstruct-registry ---
+    p_recon = subparsers.add_parser(
+        "reconstruct-registry",
+        help="Rebuild registry.json from the contents of the data directory",
+        description=(
+            "Walk the data directory and rebuild registry.json from scratch. "
+            "Use this if the registry was corrupted by a crash or lost. "
+            "The existing file (if any) is backed up before being overwritten."
+        ),
+    )
+    p_recon.add_argument(
+        "--output", default=None,
+        help="Where to write the new registry (default: <data_dir>/registry.json)",
+    )
+    p_recon.add_argument(
+        "--dry-run", action="store_true",
+        help="Print what would be reconstructed without writing anything",
+    )
+    p_recon.add_argument(
+        "--no-backup", action="store_true",
+        help="Skip backing up the existing registry.json before overwriting",
+    )
+    p_recon.add_argument(
+        "--probe-tarballs", action="store_true",
+        help=(
+            "Open each inner .tar.gz to map kernel-named project directories "
+            "back to UUID project names. Slow on large archives; disabled by "
+            "default."
+        ),
+    )
+    p_recon.add_argument(
+        "--fast-labels", action="store_true",
+        help=(
+            "Skip parsing each graph JSON; only detect label presence via a "
+            "tail scan. Much faster but the registry's 'label' field stays "
+            "None for recovered projects (graphs themselves still carry the "
+            "labels)."
+        ),
+    )
+    p_recon.add_argument(
+        "--workers", type=int, default=8,
+        help="Number of threads for graph JSON scanning (default: 8)",
+    )
+
     # -----------------------------------------------------------------------
     args = parser.parse_args()
 
@@ -355,9 +419,19 @@ def main():
         cfg = Config()
 
     cfg.ensure_dirs()
-    registry = Registry(cfg.registry_path)
 
-    # Dispatch
+    # reconstruct-registry runs without loading the existing (possibly
+    # corrupted) registry.
+    if args.command == "reconstruct-registry":
+        cmd_reconstruct(args, cfg)
+        return
+
+    try:
+        registry = Registry(cfg.registry_path)
+    except RegistryCorruptedError as e:
+        print(f"[ERROR] {e}")
+        sys.exit(1)
+
     dispatch = {
         "fetch": cmd_fetch,
         "purge": cmd_purge,
