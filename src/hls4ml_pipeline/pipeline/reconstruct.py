@@ -16,6 +16,7 @@ Layout we walk (matches ``Config`` paths):
 
     <data_dir>/
       graphs/<type>/archive_<n>/<project_name>.json     final graph (+ labels)
+      ll/<type>/archive_<n>/<project_name>.ll          emitted LLVM IR
       cache/extracted/<type>/archive_<n>/<project_name>.tar.gz  inner tarballs
       cache/extracted/<type>/archive_<n>/projects/<kernel_name>/  extracted src
       cache/tarballs/<type>/archive_<n>.tar.gz          outer tarball
@@ -104,6 +105,7 @@ def reconstruct_registry(
         workers=workers,
         verbose=verbose,
     )
+    _scan_ll(cfg, archives, projects, now, verbose=verbose)
     _scan_extracted(
         cfg, archives, projects, now,
         probe_tarballs=probe_tarballs,
@@ -174,7 +176,7 @@ def _scan_graphs(
     if not work:
         return
     if verbose:
-        print(f"[1/3] scanning {len(work)} graph files "
+        print(f"[1/4] scanning {len(work)} graph files "
               f"(extract_labels={extract_labels}, workers={workers}) ...")
 
     def inspect(item):
@@ -209,7 +211,41 @@ def _scan_graphs(
 
 
 # ---------------------------------------------------------------------------
-# Pass 2: extracted outer archives (inner tarballs + project dirs + .ll files)
+# Pass 2: emitted LLVM IR under ll/
+# ---------------------------------------------------------------------------
+
+def _scan_ll(
+    cfg: Config,
+    archives: dict,
+    projects: dict,
+    now: float,
+    verbose: bool,
+) -> None:
+    ll_dir = cfg.ll_dir
+    if not ll_dir.exists():
+        return
+
+    count = 0
+    for type_dir in _sorted_subdirs(ll_dir):
+        type_ = type_dir.name
+        if type_ not in KERNEL_TYPES:
+            continue
+        for arch_dir, n in _archive_subdirs(type_dir):
+            _ensure_archive(archives, type_, n, now)
+            for ll_file in arch_dir.glob("*.ll"):
+                name = ll_file.stem
+                p = _ensure_project(projects, type_, n, name, now)
+                p["ll_path"] = str(ll_file)
+                if p["status"] == "PENDING":
+                    p["status"] = "COMPILED"
+                count += 1
+
+    if verbose and count:
+        print(f"[2/4] scanned {count} .ll files.")
+
+
+# ---------------------------------------------------------------------------
+# Pass 3: extracted outer archives (inner tarballs + project dirs)
 # ---------------------------------------------------------------------------
 
 def _scan_extracted(
@@ -225,7 +261,7 @@ def _scan_extracted(
         return
 
     if verbose:
-        print(f"[2/3] scanning {extracted_dir} "
+        print(f"[3/4] scanning {extracted_dir} "
               f"(probe_tarballs={probe_tarballs}) ...")
 
     for type_dir in _sorted_subdirs(extracted_dir):
@@ -257,7 +293,7 @@ def _scan_extracted(
                     p["project_dir"] = str(proj_dir)
                     p["kernel_name"] = kernel_name
 
-                    ll = proj_dir / cfg.ll_output_filename
+                    ll = cfg.ll_path_for(type_, n, project_name)
                     if ll.exists():
                         p["ll_path"] = str(ll)
                         if p["status"] == "PENDING":
@@ -280,7 +316,7 @@ def _scan_tarballs(
         return
 
     if verbose:
-        print(f"[3/3] scanning {tarballs_dir} ...")
+        print(f"[4/4] scanning {tarballs_dir} ...")
 
     for type_dir in _sorted_subdirs(tarballs_dir):
         type_ = type_dir.name

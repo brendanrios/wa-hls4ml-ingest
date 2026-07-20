@@ -10,7 +10,6 @@ Registry so state is always recoverable.
 """
 
 import shutil
-import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Optional
@@ -77,20 +76,13 @@ def process_archive(
             return {"total": 0, "ready": 0, "failed": 1, "skipped": 0}
 
     # --- Stage 3: Work items (inner tarballs, or graph JSONs when relabelling) ---
+    if extract_dir is None:
+        extract_dir = cfg.extract_path_for(type_, n)
     inner_archives = (
-        list_inner_archives(extract_dir) if extract_dir is not None else []
+        list_inner_archives(extract_dir) if extract_dir.exists() else []
     )
     if not inner_archives and force.relabel_only:
-        graphs_dir = cfg.graphs_path_for(type_, n)
-        names = [p["name"] for p in registry.projects_for_archive(type_, n)]
-        if not names and graphs_dir.exists():
-            inner_archives = sorted(graphs_dir.glob("*.json"))
-        else:
-            inner_archives = [
-                graphs_dir / f"{name}.json"
-                for name in names
-                if (graphs_dir / f"{name}.json").exists()
-            ]
+        inner_archives = _existing_graph_work_items(type_, n, cfg, registry)
         print(f"  Relabelling {len(inner_archives)} existing graph(s)")
     else:
         print(f"  Found {len(inner_archives)} projects in archive")
@@ -99,9 +91,6 @@ def process_archive(
         print("  [WARN] No projects to process — check extract_dir or graphs dir")
         registry.update_archive(type_, n, status="READY")
         return {"total": 0, "ready": 0, "failed": 0, "skipped": 0}
-
-    if extract_dir is None:
-        extract_dir = cfg.extract_path_for(type_, n)
 
     # --- Stage 4: Delete past graphs when downstream stages are forced ---
     archive_rec = registry.get_archive(type_, n)
@@ -178,7 +167,7 @@ def _process_projects_parallel(
             if label_store:
                 label = label_store.get(project_name)
                 if not label.get("lut"): # lut as proxy for successful synthesis
-                    print(f"    [WARN] Project {project_name} has no synthesis label, skipping...")
+                    print(f"    {project_name[:8]} | skipped | no synthesis label")
                     registry.update_project(type_, n, project_name, status="INVALID")
                     return "skipped"
 
@@ -202,7 +191,6 @@ def _process_projects_parallel(
                 n=n,
                 project_name=project_name,
                 project_dir=project_dir,
-                rec=rec,
                 cfg=cfg,
                 registry=registry,
                 force=force,
@@ -224,7 +212,7 @@ def _process_projects_parallel(
                 label = label_store.get(project_name)
                 if label:
                     if force.label or rec.get("status") != "READY" or not rec.get("label"):
-                        print(f"    [label] Attaching label to graph: {label}")
+                        print(f"    {project_name[:8]} | label")
                         attach_label_to_graph(graph_path, label)
                         registry.update_project(
                             type_, n, project_name,
@@ -243,14 +231,14 @@ def _process_projects_parallel(
 
             return "ready"
 
-        except Exception:
-            tb = traceback.format_exc()
+        except Exception as exc:
+            error = " ".join(str(exc).split())
             registry.update_project(
                 type_, n, project_name,
                 status="FAILED",
-                error=tb[-400:],
+                error=error[-1000:],
             )
-            print(f"    [FAILED] {project_name}")
+            print(f"    {project_name[:8]} | failed | {error[:500]}")
             return "failed"
 
     workers = min(cfg.num_workers, len(inner_archives))
@@ -271,6 +259,36 @@ def _project_name_from_ref(ref: Path) -> str:
     if ref.suffix == ".json":
         return ref.stem
     return ref.stem.replace(".tar", "")
+
+
+def _existing_graph_work_items(
+    type_: str,
+    n: int,
+    cfg: Config,
+    registry: Registry,
+) -> list[Path]:
+    """Graph JSON paths for relabel when inner tarballs are missing."""
+    graphs_dir = cfg.graphs_path_for(type_, n)
+    seen: set[Path] = set()
+    items: list[Path] = []
+
+    for rec in registry.projects_for_archive(type_, n):
+        gp = rec.get("graph_path")
+        if gp:
+            path = Path(gp)
+            if path.exists() and path not in seen:
+                seen.add(path)
+                items.append(path)
+                continue
+        candidate = graphs_dir / f"{rec['name']}.json"
+        if candidate.exists() and candidate not in seen:
+            seen.add(candidate)
+            items.append(candidate)
+
+    if not items and graphs_dir.exists():
+        items = sorted(graphs_dir.glob("*.json"))
+
+    return items
 
 
 def _should_process_project(
@@ -315,7 +333,7 @@ def _relabel_only(
             f"Project {project_name} has no graph to relabel; run graph stage first"
         )
 
-    print(f"    [label] Re-attaching label to graph: {label}")
+    print(f"    [label] Re-attaching label to graph: {label.keys()}")
     attach_label_to_graph(graph_path, label)
     registry.update_project(
         type_, n, project_name,
@@ -358,7 +376,6 @@ def _resolve_ll_path(
     n: int,
     project_name: str,
     project_dir: Path,
-    rec: Optional[dict],
     cfg: Config,
     registry: Registry,
     force: ForceOptions,
@@ -368,14 +385,9 @@ def _resolve_ll_path(
             type_, n, project_name, project_dir, cfg, registry, force=True
         )
 
-    if rec and rec.get("ll_path"):
-        ll_path = Path(rec["ll_path"])
-        if ll_path.exists():
-            return ll_path
-
-    default_ll = project_dir / cfg.ll_output_filename
-    if default_ll.exists():
-        return default_ll
+    canonical_ll = cfg.ll_path_for(type_, n, project_name)
+    if canonical_ll.exists():
+        return canonical_ll
 
     return compile_project_to_ll(
         type_, n, project_name, project_dir, cfg, registry, force=False
@@ -429,6 +441,8 @@ def _existing_graph_path(
 # ---------------------------------------------------------------------------
 
 def _rmdir_safe(path: Path):
+    if not path.exists():
+        return
     try:
         shutil.rmtree(path)
     except Exception as e:

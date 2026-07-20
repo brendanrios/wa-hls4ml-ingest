@@ -1,14 +1,15 @@
 {
   "data_dir": "./data",
 
-  "clang_binary": "clang++-16",
-  "clang_flags": ["-S", "-emit-llvm", "-Ifirmware/ap_types"],
+  "vitis_root": "/opt/Xilinx/2025.2/Vitis",
+  "vitis_clang_binary": "/opt/Xilinx/2025.2/lnx64/tools/clang-3.9-csynth/bin/clang",
+  "llvm_dis_binary": "/usr/bin/llvm-dis-16",
+  "llvm_as_binary": "/usr/bin/llvm-as-16",
+  "vitis_target": "fpga64-xilinx-linux-gnu",
   "hls_source_file": "firmware/myproject.cpp",
-  "ll_output_filename": "myproject.ll",
 
-  "programl_binary": null,
-  "programl_to_json_binary": null,
-  "use_programl_python": true,
+  "programl_binary": "/home/brend/projects/ir_parsing/ProGraML/bazel-bin/programl/bin/llvm2graph-16",
+  "programl_to_json_binary": "/home/brend/projects/ir_parsing/ProGraML/bazel-bin/programl/bin/graph2json",
 
   "hf_base_url": "https://huggingface.co/datasets/fastmachinelearning/wa-hls4ml-projects/resolve/main",
 

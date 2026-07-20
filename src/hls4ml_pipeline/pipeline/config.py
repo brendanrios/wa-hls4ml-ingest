@@ -1,85 +1,37 @@
-"""
-config.py
----------
-Central configuration: all filesystem paths and external tool commands live here.
-Change tool paths/flags in ONE place without touching pipeline logic.
+"""Runtime configuration for the Vitis hls4ml dataset pipeline."""
 
-Load with:
-    cfg = Config.from_file("config.json")
-or use defaults:
-    cfg = Config()
-"""
+from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Optional
 
 
 @dataclass
 class Config:
-    # -----------------------------------------------------------------------
-    # Root data directory
-    # -----------------------------------------------------------------------
     data_dir: str = "./data"
 
-    # -----------------------------------------------------------------------
-    # External tool paths  ← change these to point at your actual binaries
-    # -----------------------------------------------------------------------
+    # Vitis HLS compilation and LLVM 7 -> LLVM 16 normalization.
+    vitis_root: str = "/opt/Xilinx/2025.2/Vitis"
+    vitis_clang_binary: str = "/opt/Xilinx/2025.2/lnx64/tools/clang-3.9-csynth/bin/clang"
+    llvm_dis_binary: str = "/usr/bin/llvm-dis-16"
+    llvm_as_binary: str = "/usr/bin/llvm-as-16"
+    vitis_target: str = "fpga64-xilinx-linux-gnu"
+    vitis_timeout_seconds: int = 120
 
-    # Clang used for LLVM IR emission.
-    # Swap to Vitis's clang or Bambu's clang by changing this one field.
-    clang_binary: str = "clang++-16"
-    #clang_binary: str = "/opt/Xilinx/2025.2/lnx64/tools/clang-16/bin/clang"
+    # ProGraML LLVM 16 binaries.
+    programl_binary: str = "/home/brend/projects/ir_parsing/ProGraML/bazel-bin/programl/bin/llvm2graph-16"
+    programl_to_json_binary: str = "/home/brend/projects/ir_parsing/ProGraML/bazel-bin/programl/bin/graph2json"
 
-    # ProGraML IR-to-graph binary (your custom build).
-    # If using the Python library instead, set to None and flip use_programl_python=True.
-    programl_binary: Optional[str] = "/home/brend/projects/ir_parsing/ProGraML/bazel-bin/programl/bin/llvm2graph-16"
-    programl_to_json_binary: Optional[str] = "/home/brend/projects/ir_parsing/ProGraML/bazel-bin/programl/bin/graph2json"
-    use_programl_python: bool = False               # fallback: use `import programl`
-
-    # -----------------------------------------------------------------------
-    # Clang flags  ← add/remove include paths, optimization flags, etc.
-    # -----------------------------------------------------------------------
-    clang_flags: list = field(default_factory=lambda: [
-        "-S",
-        "-emit-llvm",
-    ])
-
-    # Source file inside each extracted project to compile.
-    # Most HLS4ML projects use this path; override if needed.
     hls_source_file: str = "firmware/myproject.cpp"
-
-    # Output filename for the emitted LLVM IR (placed inside project dir).
-    ll_output_filename: str = "myproject.ll"
-
-    # -----------------------------------------------------------------------
-    # HuggingFace dataset
-    # -----------------------------------------------------------------------
     hf_base_url: str = (
         "https://huggingface.co/datasets/fastmachinelearning/"
         "wa-hls4ml-projects/resolve/main"
     )
-
-    # -----------------------------------------------------------------------
-    # Processing options
-    # -----------------------------------------------------------------------
-
-    # How many projects to process in parallel within one archive.
-    num_workers: int = 4
-
-    # Whether to delete tarballs after extraction.
+    num_workers: int = 8
     delete_tarballs_after_extract: bool = True
-
-    # Whether to delete extracted C++ source after compilation.
     delete_source_after_compile: bool = False
-
-    # Whether to delete .ll files after graphing.
     delete_ll_after_graph: bool = False
-
-    # -----------------------------------------------------------------------
-    # Derived path properties (computed, not stored)
-    # -----------------------------------------------------------------------
 
     @property
     def registry_path(self) -> Path:
@@ -88,6 +40,10 @@ class Config:
     @property
     def manifests_dir(self) -> Path:
         return Path(self.data_dir) / "manifests"
+
+    @property
+    def ll_dir(self) -> Path:
+        return Path(self.data_dir) / "ll"
 
     @property
     def graphs_dir(self) -> Path:
@@ -108,6 +64,15 @@ class Config:
     def graphs_path_for(self, type_: str, n: int) -> Path:
         return self.graphs_dir / type_ / f"archive_{n}"
 
+    def ll_archive_dir_for(self, type_: str, n: int) -> Path:
+        return self.ll_dir / type_ / f"archive_{n}"
+
+    def ll_path_for(self, type_: str, n: int, project_name: str) -> Path:
+        return self.ll_archive_dir_for(type_, n) / f"{project_name}.ll"
+
+    def pragma_dump_path_for(self, type_: str, n: int, project_name: str) -> Path:
+        return self.ll_archive_dir_for(type_, n) / f"{project_name}.pragmas.log"
+
     def tarball_path_for(self, type_: str, n: int) -> Path:
         return self.tarballs_dir / type_ / f"archive_{n}.tar.gz"
 
@@ -117,29 +82,15 @@ class Config:
     def archive_url(self, type_: str, n: int) -> str:
         return f"{self.hf_base_url}/{type_}/{type_}_archive_{n}.tar.gz"
 
-    # -----------------------------------------------------------------------
-    # Serialization
-    # -----------------------------------------------------------------------
-
-    def to_file(self, path: str):
-        with open(path, "w") as f:
-            json.dump(asdict(self), f, indent=2)
+    def to_file(self, path: str | Path) -> None:
+        Path(path).write_text(json.dumps(asdict(self), indent=2) + "\n")
 
     @classmethod
-    def from_file(cls, path: str) -> "Config":
-        with open(path) as f:
-            data = json.load(f)
-        # Strip derived properties if accidentally serialized
-        known = {f.name for f in cls.__dataclass_fields__.values()}  # type: ignore
-        filtered = {k: v for k, v in data.items() if k in known}
-        return cls(**filtered)
+    def from_file(cls, path: str | Path) -> "Config":
+        data = json.loads(Path(path).read_text())
+        known = cls.__dataclass_fields__
+        return cls(**{key: value for key, value in data.items() if key in known})
 
-    def ensure_dirs(self):
-        """Create all required directories."""
-        for d in [
-            self.graphs_dir,
-            self.tarballs_dir,
-            self.extracted_dir,
-            self.manifests_dir,
-        ]:
-            Path(d).mkdir(parents=True, exist_ok=True)
+    def ensure_dirs(self) -> None:
+        for path in (self.graphs_dir, self.ll_dir, self.tarballs_dir, self.extracted_dir, self.manifests_dir):
+            path.mkdir(parents=True, exist_ok=True)

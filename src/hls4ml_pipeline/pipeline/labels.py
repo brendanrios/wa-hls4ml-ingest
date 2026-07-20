@@ -78,6 +78,9 @@ class LabelStore:
                                 except (ValueError, TypeError):
                                     labels[col] = None
 
+                if labels is not None and "uram" not in labels:
+                    labels["uram"] = 0.0    # problematic label in dataset
+
                 data[name] = labels  # later files overwrite same keys
 
         return cls(data)

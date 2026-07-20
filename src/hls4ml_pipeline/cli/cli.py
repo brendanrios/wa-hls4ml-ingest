@@ -407,7 +407,7 @@ def main():
         cfg = Config()
         cfg.to_file(args.output)
         print(f"Default config written to {args.output}")
-        print("Edit it to set clang_binary, programl_binary, data_dir, etc.")
+        print("Edit it to set Vitis, ProGraML, and data paths.")
         return
 
     # Load config

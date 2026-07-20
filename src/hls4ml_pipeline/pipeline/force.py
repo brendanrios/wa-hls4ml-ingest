@@ -39,11 +39,8 @@ class ForceOptions:
     @property
     def relabel_only(self) -> bool:
         """Re-attach labels to existing graphs; skip download/compile/graph."""
-        return self.label and not (
-            self.download,
-            self.extract_inner,
-            self.compile,
-            self.graph,
+        return self.label and not any(
+            (self.download, self.extract_inner, self.compile, self.graph)
         )
 
     @classmethod
