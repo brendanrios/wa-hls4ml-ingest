@@ -7,13 +7,11 @@ Intentionally separated from compilation so each stage can be run/retried
 independently.
 """
 
-import os
 import shutil
 import tarfile
 import time
 import urllib.request
 from pathlib import Path
-from typing import Optional
 
 from .config import Config
 from .registry import Registry
@@ -29,7 +27,7 @@ def download_archive(
     cfg: Config,
     registry: Registry,
     force: bool = False,
-) -> Path:
+) -> Path | None:
     """
     Download the outer tarball for (type_, n) from HuggingFace.
 
@@ -44,12 +42,16 @@ def download_archive(
     if not force:
         rec = registry.get_archive(type_, n)
         if rec["status"] in ("DOWNLOADED", "EXTRACTED", "READY"):
-            # existing = rec.get("tarball_path")
-            # if existing and Path(existing).exists():
-            #     print(f"  [skip] {type_}/archive_{n} already downloaded")
-            #     return Path(existing)
-            print(f"  [skip] {type_}/archive_{n} already downloaded")
-            return Path(rec["tarball_path"]) if rec.get("tarball_path") else None
+            tarball = Path(rec["tarball_path"]) if rec.get("tarball_path") else None
+            extract_dir = cfg.extract_path_for(type_, n)
+            if (tarball and tarball.is_file()) or extract_dir.is_dir():
+                print(f"  [skip] {type_}/archive_{n} already available locally")
+                return tarball
+            raise FileNotFoundError(
+                f"Registry says {type_}/archive_{n} is {rec['status']}, but neither "
+                "its tarball nor extracted cache exists. Use --force-download to "
+                "redownload this archive explicitly."
+            )
 
     url = cfg.archive_url(type_, n)
     dest = cfg.tarball_path_for(type_, n)
@@ -114,11 +116,21 @@ def extract_outer_archive(
 
     extract_dir = cfg.extract_path_for(type_, n)
 
-    if not force and rec["status"] in ("EXTRACTED", "READY"): # and extract_dir.exists():
+    if not force and rec["status"] in ("EXTRACTED", "READY") and extract_dir.is_dir():
         print(f"  [skip] {type_}/archive_{n} already extracted")
         return extract_dir
 
+    if not rec.get("tarball_path"):
+        raise FileNotFoundError(
+            f"No tarball is available for {type_}/archive_{n}; use "
+            "--force-download to restore the deliberately purged cache."
+        )
     tarball = Path(rec["tarball_path"])
+    if not tarball.is_file():
+        raise FileNotFoundError(
+            f"Registered tarball does not exist: {tarball}. Use "
+            "--force-download to restore it."
+        )
     if force and extract_dir.exists():
         shutil.rmtree(extract_dir)
     extract_dir.mkdir(parents=True, exist_ok=True)

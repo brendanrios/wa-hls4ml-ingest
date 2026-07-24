@@ -1,6 +1,7 @@
 # hls4ml_pipeline
 
-Preprocessing pipeline for graph-learning on LLVM IR from the `wa-hls4ml` dataset.
+Recoverable preprocessing pipeline for graph learning on LLVM IR from the
+`wa-hls4ml` dataset.
 
 ## Structure
 
@@ -10,15 +11,14 @@ hls4ml_pipeline/
     config.py      — all paths and tool invocations in one place
     registry.py    — JSON-backed source of truth for what's been processed
     downloader.py  — download + extract archives from HuggingFace
-    compiler.py    — emit LLVM IR via configurable clang binary
-    grapher.py     — run ProGraML (binary or Python library)
+    compiler.py    — preprocess with synthesis defines and emit Vitis LLVM IR
+    grapher.py     — run ProGraML and inject compiler-reported pragma nodes
     labels.py      — load and attach synthesis labels
     processor.py   — orchestrates the full per-archive pipeline
     manifest.py    — generate/load frozen training manifests
     purge.py       — free disk space while keeping registry records
   cli/
     cli.py         — command-line interface
-  dataset.py       — PyTorch Dataset that reads from a manifest
   config.json      — default configuration (edit before use)
 ```
 
@@ -28,10 +28,10 @@ hls4ml_pipeline/
 Edit `config.json` to set your tool paths:
 ```json
 {
-  "clang_binary": "/path/to/bambu/clang++-16",
+  "vitis_root": "/path/to/Vitis",
+  "vitis_clang_binary": "/path/to/Vitis/clang-16/bin/clang",
   "programl_binary": "/path/to/your/llvm2graph",
-  "programl_to_json_binary": "/path/to/your/graph2json",
-  "use_programl_python": false
+  "programl_to_json_binary": "/path/to/your/graph2json"
 }
 ```
 
@@ -41,7 +41,7 @@ Edit `config.json` to set your tool paths:
 python -m hls4ml_pipeline fetch \
     --type 2layer \
     --archives 1-5 \
-    --labels data/labels.csv
+    --labels data/labels/
 
 # Process multiple types
 python -m hls4ml_pipeline fetch \
@@ -78,3 +78,14 @@ python -m hls4ml_pipeline purge --all-cache
 ```bash
 python -m hls4ml_pipeline retry --type 2layer
 ```
+
+## Data safety
+
+`data/registry.json` records state, but files are verified before reuse. If an
+archive's tarball and extracted cache were deliberately removed, the pipeline
+fails with an explicit `--force-download` instruction instead of silently
+redownloading or reporting an empty archive as successful. Normal retries
+preserve existing graphs; only explicit force flags rebuild them.
+
+See [docs/DATA_LIFECYCLE.md](docs/DATA_LIFECYCLE.md) for the recommended backup,
+manifest, and recovery workflow.

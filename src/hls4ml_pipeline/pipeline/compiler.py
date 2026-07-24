@@ -6,11 +6,24 @@ import os
 import re
 import subprocess
 import tempfile
-import time
 from pathlib import Path
 
 from .config import Config
 from .registry import Registry
+
+
+# hls4ml's generated Conv1D resource implementation still uses this Vivado
+# HLS core name.  Vitis 2025 treats it as a hard frontend error, despite the
+# directive not affecting the emitted CDFG.  Remove it only in the disposable
+# preprocessed copy; source projects and every other pragma remain untouched.
+_UNSUPPORTED_RESOURCE_PRAGMA = re.compile(
+    r"^[^\S\r\n]*#pragma\s+HLS\s+RESOURCE\b(?=[^\r\n]*\bcore\s*=\s*ROM_nP_BRAM\b)[^\r\n]*(?:\r?\n|$)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_STATIC_INITIALIZER = re.compile(
+    r"^(?P<header>define\s+internal\s+void\s+@__cxx_global_var_init(?:\.\d+)?\(\)[^{]*\{).*?^\}",
+    re.MULTILINE | re.DOTALL,
+)
 
 
 def _run(
@@ -46,8 +59,48 @@ def _vitis_args(project_dir: Path, cfg: Config) -> list[str]:
     ]
 
 
+def _remove_unsupported_resource_pragmas(preprocessed: Path) -> int:
+    text = preprocessed.read_text()
+    clean, count = _UNSUPPORTED_RESOURCE_PRAGMA.subn("", text)
+    if count:
+        preprocessed.write_text(clean)
+    return count
+
+
+def _collapse_static_initializers(ir: str) -> str:
+    """Replace C++ global-constructor bodies with no-ops.
+
+    hls4ml weights and biases are represented by typed global arrays.  Vitis
+    additionally emits one ``ap_fixed(double)`` constructor sequence per
+    scalar to populate them at host startup.  That sequence is not hardware
+    CDFG: synthesis consumes the global array as ROM/constant data.  Keeping
+    the globals but replacing their startup functions retains array shape and
+    element type without thousands of value-specific operations.
+    """
+
+    return _STATIC_INITIALIZER.sub(
+        lambda match: f"{match.group('header')}\nentry:\n  ret void\n}}",
+        ir,
+    )
+
+
+def _strip_nonsemantic_metadata(ir: str) -> str:
+    """Remove Vitis DWARF and LLVM metadata unused by the CDFG flow."""
+
+    ir = re.sub(r", ![A-Za-z0-9_.]+ !\d+", "", ir)
+    ir = re.sub(r"\s+![A-Za-z0-9_.]+ !\d+", "", ir)
+    ir = re.sub(
+        r"^\s*(?:tail )?call void @llvm\.(?:dbg\.[^(]+|experimental\.noalias\.scope\.decl)\(.*\)(?: #\d+)?\s*\n",
+        "",
+        ir,
+        flags=re.MULTILINE,
+    )
+    ir = re.sub(r"^declare void @llvm\.dbg\.[^\n]*\n", "", ir, flags=re.MULTILINE)
+    return re.sub(r"^!.*(?:\n|$)", "", ir, flags=re.MULTILINE)
+
+
 def _compile_vitis(project_dir: Path, source: Path, output_ll: Path, dump_path: Path, cfg: Config) -> None:
-    for path in (Path(cfg.vitis_clang_binary), Path(cfg.llvm_dis_binary), Path(cfg.llvm_as_binary)):
+    for path in (Path(cfg.vitis_clang_binary),):
         if not path.is_file():
             raise FileNotFoundError(f"Required Vitis tool not found: {path}")
     autopilot_header = Path(cfg.vitis_root) / "common/technology/autopilot/etc/autopilot_ssdm_op.h"
@@ -59,41 +112,31 @@ def _compile_vitis(project_dir: Path, source: Path, output_ll: Path, dump_path: 
     with tempfile.TemporaryDirectory(prefix="vitis-ir-", dir=output_ll.parent) as temp:
         work = Path(temp)
         preprocessed = work / "source.pp.cpp"
-        bitcode = work / "source.bc"
-        disassembled_ll = work / "source.disassembled.ll"
-        clean_ll = work / "source.clean.ll"
-        clean_bc = work / "source.clean.bc"
+        raw_ll = work / "source.ll"
 
         _run(
             [cfg.vitis_clang_binary, str(source), "-E", "-std=c++0x", *args, "-o", str(preprocessed)],
             stage="Vitis preprocessing", cwd=project_dir, env=env, timeout=cfg.vitis_timeout_seconds,
         )
+        _remove_unsupported_resource_pragmas(preprocessed)
         result = _run(
             [
-                cfg.vitis_clang_binary, str(preprocessed), "-c", "-emit-llvm", "-flto",
+                cfg.vitis_clang_binary, str(preprocessed), "-S", "-emit-llvm",
                 "-Wpragmas", "-Wdump-hls-pragmas", "-Wno-error=dump-hls-pragmas",
-                *args, "-o", str(bitcode),
+                *args, "-Xclang", "-no-opaque-pointers", "-o", str(raw_ll),
             ],
             stage="Vitis LLVM emission", cwd=project_dir, env=env, timeout=cfg.vitis_timeout_seconds,
         )
         dump_path.write_text(result.stderr)
-        if not bitcode.is_file() or not bitcode.stat().st_size:
-            raise RuntimeError("Vitis LLVM emission completed without producing bitcode")
-        _run(
-            [cfg.llvm_dis_binary, "-opaque-pointers=0", str(bitcode), "-o", str(disassembled_ll)],
-            stage="LLVM 16 disassembly", cwd=project_dir, env=env, timeout=cfg.vitis_timeout_seconds,
-        )
-        # Vitis pragma metadata uses an LLVM 7-only shape. Removing only the
-        # attachments lets LLVM 16 parse the instruction stream unchanged.
-        clean_ll.write_text(re.sub(r" !fpga\.[A-Za-z0-9_.]+ !\d+", "", disassembled_ll.read_text()))
-        _run(
-            [cfg.llvm_as_binary, "-opaque-pointers=0", str(clean_ll), "-o", str(clean_bc)],
-            stage="LLVM 16 assembly", cwd=project_dir, env=env, timeout=cfg.vitis_timeout_seconds,
-        )
-        _run(
-            [cfg.llvm_dis_binary, "-opaque-pointers=0", str(clean_bc), "-o", str(output_ll)],
-            stage="LLVM 16 final disassembly", cwd=project_dir, env=env, timeout=cfg.vitis_timeout_seconds,
-        )
+        if not raw_ll.is_file() or not raw_ll.stat().st_size:
+            raise RuntimeError("Vitis LLVM emission completed without producing textual IR")
+        # Vitis-only fpga intrinsics make stock LLVM 16 crash while upgrading
+        # them. They remain ordinary external calls, preserving graph
+        # connectivity for ProGraML without pretending to know their meaning.
+        text = raw_ll.read_text()
+        text = text.replace("llvm.fpga.", "vitis.fpga.")
+        text = _collapse_static_initializers(text)
+        output_ll.write_text(_strip_nonsemantic_metadata(text))
 
 
 def compile_project_to_ll(
@@ -117,16 +160,12 @@ def compile_project_to_ll(
     if not force and output_ll.exists() and dump_path.exists():
         return output_ll
 
-    project_id = project_name[:8]
-    print(f"    {project_id} | compile")
-    start = time.perf_counter()
     try:
         _compile_vitis(project_dir, source, output_ll, dump_path, cfg)
     except (FileNotFoundError, subprocess.TimeoutExpired, RuntimeError) as exc:
         registry.update_project(type_, n, project_name, status="FAILED", error=str(exc)[:500])
         raise RuntimeError(f"compile: {exc}") from exc
 
-    print(f"    {project_id} | compiled | {time.perf_counter() - start:.1f}s")
     registry.update_project(
         type_, n, project_name, status="COMPILED", project_dir=str(project_dir),
         ll_path=str(output_ll),

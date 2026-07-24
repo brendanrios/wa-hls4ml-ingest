@@ -5,7 +5,6 @@ Converts LLVM IR (.ll) to a ProGraML graph JSON.
 """
 
 import subprocess
-import time
 from pathlib import Path
 
 from .config import Config
@@ -47,10 +46,6 @@ def graph_project(
     # kernel_name = rec.get("kernel_name")
     graph_path = output_dir / f"{project_name}.json"
 
-    project_id = project_name[:8]
-    print(f"    {project_id} | graph")
-    t0 = time.perf_counter()
-
     try:
         _graph_via_binary(ll_path, graph_path, cfg)
     except Exception as e:
@@ -64,15 +59,11 @@ def graph_project(
         dump_path = cfg.pragma_dump_path_for(type_, n, project_name)
         if not dump_path.is_file():
             raise FileNotFoundError(f"Vitis pragma dump not found: {dump_path}")
-        stats = inject_vitis_pragmas(graph_path, dump_path)
-        print(f"    {project_id} | pragmas | {stats['pragma_nodes_injected']} nodes")
+        inject_vitis_pragmas(graph_path, dump_path)
     except Exception as e:
         err = str(e)[:500]
         registry.update_project(type_, n, project_name, status="FAILED", error=err)
         raise
-
-    elapsed = time.perf_counter() - t0
-    print(f"    {project_id} | graphed | {elapsed:.1f}s")
 
     registry.update_project(
         type_, n, project_name,

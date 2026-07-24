@@ -2,9 +2,7 @@
   "data_dir": "./data",
 
   "vitis_root": "/opt/Xilinx/2025.2/Vitis",
-  "vitis_clang_binary": "/opt/Xilinx/2025.2/lnx64/tools/clang-3.9-csynth/bin/clang",
-  "llvm_dis_binary": "/usr/bin/llvm-dis-16",
-  "llvm_as_binary": "/usr/bin/llvm-as-16",
+  "vitis_clang_binary": "/opt/Xilinx/2025.2/lnx64/tools/clang-16/bin/clang",
   "vitis_target": "fpga64-xilinx-linux-gnu",
   "hls_source_file": "firmware/myproject.cpp",
 

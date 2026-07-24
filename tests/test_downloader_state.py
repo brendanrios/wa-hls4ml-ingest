@@ -1,0 +1,28 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from hls4ml_pipeline.pipeline.config import Config
+from hls4ml_pipeline.pipeline.downloader import download_archive
+from hls4ml_pipeline.pipeline.registry import Registry
+
+
+class DownloaderStateTests(unittest.TestCase):
+    def test_ready_registry_with_missing_cache_requires_explicit_download(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cfg = Config(data_dir=temp)
+            registry = Registry(Path(temp) / "registry.json")
+            registry.register_archive("2layer", 1)
+            registry.update_archive(
+                "2layer",
+                1,
+                status="READY",
+                tarball_path=None,
+            )
+
+            with self.assertRaisesRegex(FileNotFoundError, "--force-download"):
+                download_archive("2layer", 1, cfg, registry)
+
+
+if __name__ == "__main__":
+    unittest.main()

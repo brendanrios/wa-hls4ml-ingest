@@ -1,0 +1,45 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from hls4ml_pipeline.pipeline.compiler import (
+    _collapse_static_initializers,
+    _remove_unsupported_resource_pragmas,
+    _strip_nonsemantic_metadata,
+)
+
+
+class CompilerHelperTests(unittest.TestCase):
+    def test_removes_only_unsupported_resource_pragma(self):
+        source = (
+            "#pragma HLS PIPELINE II=1\n"
+            "#pragma HLS RESOURCE variable=w core=ROM_nP_BRAM\n"
+            "void f() {}\n"
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "source.cpp"
+            path.write_text(source)
+            self.assertEqual(_remove_unsupported_resource_pragmas(path), 1)
+            self.assertIn("#pragma HLS PIPELINE", path.read_text())
+            self.assertNotIn("ROM_nP_BRAM", path.read_text())
+
+    def test_collapses_only_global_initializer_body(self):
+        ir = (
+            "define internal void @__cxx_global_var_init() {\n"
+            "entry:\n  call void @expensive()\n  ret void\n}\n"
+            "define void @kernel() {\nentry:\n  ret void\n}\n"
+        )
+        collapsed = _collapse_static_initializers(ir)
+        self.assertNotIn("@expensive", collapsed)
+        self.assertIn("define void @kernel()", collapsed)
+
+    def test_strips_metadata_but_keeps_instruction(self):
+        ir = "  %1 = add i32 %a, %b, !dbg !12\n!12 = !{}\n"
+        self.assertEqual(
+            _strip_nonsemantic_metadata(ir),
+            "  %1 = add i32 %a, %b\n",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -10,8 +10,12 @@ Registry so state is always recoverable.
 """
 
 import shutil
+import sys
+import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from threading import Lock
 from typing import Optional
 
 from .config import Config
@@ -26,6 +30,59 @@ from .grapher import graph_project
 from .force import ForceOptions
 from .labels import LabelStore, attach_label_to_graph
 from .registry import Registry
+
+
+class _ArchiveProgress:
+    """Thread-safe archive-level progress summary for parallel workers."""
+
+    def __init__(self, total: int) -> None:
+        self.total = total
+        self.stages: Counter[str] = Counter()
+        self.finished: Counter[str] = Counter()
+        self.started_at = time.perf_counter()
+        self.lock = Lock()
+        self.live = sys.stdout.isatty()
+
+    def mark(self, stage: str) -> None:
+        with self.lock:
+            self.stages[stage] += 1
+            self._render()
+
+    def finish(self, outcome: str) -> None:
+        with self.lock:
+            self.finished[outcome] += 1
+            self._render()
+
+    def log(self, message: str) -> None:
+        with self.lock:
+            if self.live:
+                sys.stdout.write("\r\033[2K")
+            print(f"    {message}")
+            self._render()
+
+    def close(self) -> None:
+        with self.lock:
+            if self.live:
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+
+    def _render(self) -> None:
+        done = sum(self.finished.values())
+        width = 24
+        filled = round(width * done / self.total) if self.total else width
+        bar = "#" * filled + "-" * (width - filled)
+        elapsed = time.perf_counter() - self.started_at
+        message = (
+            f"  progress [{bar}] {done}/{self.total} | "
+            f"IR {self.stages['ir']} | graph {self.stages['graph']} | "
+            f"pragmas {self.stages['pragmas']} | labels {self.stages['label']} | "
+            f"failed {self.finished['failed']} | {elapsed:.0f}s"
+        )
+        if self.live:
+            sys.stdout.write(f"\r\033[2K{message}")
+            sys.stdout.flush()
+        else:
+            print(message)
 
 
 # ---------------------------------------------------------------------------
@@ -88,12 +145,12 @@ def process_archive(
         print(f"  Found {len(inner_archives)} projects in archive")
 
     if not inner_archives:
-        print("  [WARN] No projects to process — check extract_dir or graphs dir")
-        registry.update_archive(type_, n, status="READY")
-        return {"total": 0, "ready": 0, "failed": 0, "skipped": 0}
+        message = "No projects to process — check extract_dir or graphs dir"
+        print(f"  [ERROR] {message}")
+        registry.update_archive(type_, n, error=message)
+        return {"total": 0, "ready": 0, "failed": 1, "skipped": 0}
 
     # --- Stage 4: Delete past graphs when downstream stages are forced ---
-    archive_rec = registry.get_archive(type_, n)
     should_purge_graphs = (
         not force.relabel_only
         and (
@@ -101,7 +158,6 @@ def process_archive(
             or force.graph
             or force.compile
             or force.extract_inner
-            or (archive_rec and archive_rec["status"] != "READY")
         )
     )
     if should_purge_graphs:
@@ -150,13 +206,18 @@ def _process_projects_parallel(
     force: ForceOptions,
 ) -> dict:
     summary = {"total": len(inner_archives), "ready": 0, "failed": 0, "skipped": 0}
+    progress = _ArchiveProgress(summary["total"])
+    progress._render()
 
     def process_one(project_ref: Path) -> str:
         """Returns 'ready', 'failed', or 'skipped'."""
         project_name = _project_name_from_ref(project_ref)
+        project_id = project_name[:8]
+        started_at = time.perf_counter()
         rec = registry.get_project(type_, n, project_name)
 
         if not _should_process_project(rec, force, label_store):
+            progress.log(f"{project_id} | skipped | already complete")
             return "skipped"
 
         try:
@@ -166,15 +227,18 @@ def _process_projects_parallel(
             
             if label_store:
                 label = label_store.get(project_name)
-                if not label.get("lut"): # lut as proxy for successful synthesis
-                    print(f"    {project_name[:8]} | skipped | no synthesis label")
+                if not label or label.get("lut") in (None, ""):
+                    progress.log(f"{project_id} | skipped | no synthesis label")
                     registry.update_project(type_, n, project_name, status="INVALID")
                     return "skipped"
 
             if force.relabel_only:
-                return _relabel_only(
+                outcome = _relabel_only(
                     type_, n, project_name, rec, label_store, registry, cfg=cfg
                 )
+                progress.mark("label")
+                progress.log(f"{project_id} | {outcome} | {time.perf_counter() - started_at:.1f}s")
+                return outcome
 
             project_dir = _resolve_project_dir(
                 rec=rec,
@@ -195,6 +259,7 @@ def _process_projects_parallel(
                 registry=registry,
                 force=force,
             )
+            progress.mark("ir")
 
             graph_path = _resolve_graph_path(
                 type_=type_,
@@ -207,20 +272,23 @@ def _process_projects_parallel(
                 registry=registry,
                 force=force,
             )
+            progress.mark("graph")
+            progress.mark("pragmas")
 
             if label_store:
                 label = label_store.get(project_name)
                 if label:
-                    if force.label or rec.get("status") != "READY" or not rec.get("label"):
-                        print(f"    {project_name[:8]} | label")
-                        attach_label_to_graph(graph_path, label)
-                        registry.update_project(
-                            type_, n, project_name,
-                            status="READY",
-                            label=label,
-                        )
-                    else:
-                        registry.update_project(type_, n, project_name, status="READY")
+                    # ``rec`` predates forced compilation/graphing. Its old
+                    # READY/label fields cannot tell us whether graph_path
+                    # was just recreated, so always attach the authoritative
+                    # label for every project that reaches this stage.
+                    attach_label_to_graph(graph_path, label)
+                    progress.mark("label")
+                    registry.update_project(
+                        type_, n, project_name,
+                        status="READY",
+                        label=label,
+                    )
                 else:
                     registry.update_project(type_, n, project_name, status="UNLABELED")
             else:
@@ -229,6 +297,8 @@ def _process_projects_parallel(
             if cfg.delete_ll_after_graph and ll_path.exists():
                 ll_path.unlink()
 
+            progress.mark("ready")
+            progress.log(f"{project_id} | ready | {time.perf_counter() - started_at:.1f}s")
             return "ready"
 
         except Exception as exc:
@@ -238,7 +308,7 @@ def _process_projects_parallel(
                 status="FAILED",
                 error=error[-1000:],
             )
-            print(f"    {project_name[:8]} | failed | {error[:500]}")
+            progress.log(f"{project_id} | failed | {error[:500]}")
             return "failed"
 
     workers = min(cfg.num_workers, len(inner_archives))
@@ -247,6 +317,8 @@ def _process_projects_parallel(
         for future in as_completed(futures):
             result = future.result()
             summary[result] += 1
+            progress.finish(result)
+    progress.close()
 
     return summary
 
@@ -333,7 +405,6 @@ def _relabel_only(
             f"Project {project_name} has no graph to relabel; run graph stage first"
         )
 
-    print(f"    [label] Re-attaching label to graph: {label.keys()}")
     attach_label_to_graph(graph_path, label)
     registry.update_project(
         type_, n, project_name,

@@ -11,13 +11,11 @@ from pathlib import Path
 class Config:
     data_dir: str = "./data"
 
-    # Vitis HLS compilation and LLVM 7 -> LLVM 16 normalization.
+    # Vitis HLS compilation and LLVM 16 normalization.
     vitis_root: str = "/opt/Xilinx/2025.2/Vitis"
-    vitis_clang_binary: str = "/opt/Xilinx/2025.2/lnx64/tools/clang-3.9-csynth/bin/clang"
-    llvm_dis_binary: str = "/usr/bin/llvm-dis-16"
-    llvm_as_binary: str = "/usr/bin/llvm-as-16"
+    vitis_clang_binary: str = "/opt/Xilinx/2025.2/lnx64/tools/clang-16/bin/clang"
     vitis_target: str = "fpga64-xilinx-linux-gnu"
-    vitis_timeout_seconds: int = 120
+    vitis_timeout_seconds: int = 360
 
     # ProGraML LLVM 16 binaries.
     programl_binary: str = "/home/brend/projects/ir_parsing/ProGraML/bazel-bin/programl/bin/llvm2graph-16"
