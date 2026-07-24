@@ -54,7 +54,7 @@ def graph_project(
         raise
 
     try:
-        from ll_hls4ml.pragmas import inject_vitis_pragmas
+        from .pragmas import inject_vitis_pragmas
 
         dump_path = cfg.pragma_dump_path_for(type_, n, project_name)
         if not dump_path.is_file():

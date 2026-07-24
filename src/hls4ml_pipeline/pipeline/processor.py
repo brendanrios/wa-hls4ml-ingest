@@ -111,19 +111,18 @@ def process_archive(
     if not registry.archive_exists(type_, n):
         registry.register_archive(type_, n)
 
-    if force.relabel_only and label_store is None:
+    start_stage = force.start_stage
+    if start_stage == "label" and label_store is None:
         raise RuntimeError("--force-relabel requires --labels")
 
-    extract_dir: Optional[Path] = None
-    if not force.relabel_only:
-        # --- Stage 1: Download ---
+    extract_dir = cfg.extract_path_for(type_, n)
+    if start_stage == "source":
         try:
             download_archive(type_, n, cfg, registry, force=force.download)
         except Exception as e:
             print(f"  [ERROR] Download failed: {e}")
             return {"total": 0, "ready": 0, "failed": 1, "skipped": 0}
 
-        # --- Stage 2: Extract outer archive ---
         try:
             extract_dir = extract_outer_archive(
                 type_, n, cfg, registry, force=force.download
@@ -132,44 +131,32 @@ def process_archive(
             print(f"  [ERROR] Extraction failed: {e}")
             return {"total": 0, "ready": 0, "failed": 1, "skipped": 0}
 
-    # --- Stage 3: Work items (inner tarballs, or graph JSONs when relabelling) ---
-    if extract_dir is None:
-        extract_dir = cfg.extract_path_for(type_, n)
-    inner_archives = (
-        list_inner_archives(extract_dir) if extract_dir.exists() else []
-    )
-    if not inner_archives and force.relabel_only:
-        inner_archives = _existing_graph_work_items(type_, n, cfg, registry)
-        print(f"  Relabelling {len(inner_archives)} existing graph(s)")
+        project_refs = list_inner_archives(extract_dir)
+        print(f"  Found {len(project_refs)} projects in archive")
+    elif start_stage == "graph":
+        project_refs = _existing_ir_work_items(type_, n, cfg)
+        print(f"  Regraphing {len(project_refs)} project(s) from retained LLVM")
     else:
-        print(f"  Found {len(inner_archives)} projects in archive")
+        project_refs = sorted(cfg.graphs_path_for(type_, n).glob("*.json"))
+        print(f"  Relabelling {len(project_refs)} existing graph(s)")
 
-    if not inner_archives:
-        message = "No projects to process — check extract_dir or graphs dir"
+    if not project_refs:
+        expected = {
+            "source": extract_dir,
+            "graph": cfg.ll_archive_dir_for(type_, n),
+            "label": cfg.graphs_path_for(type_, n),
+        }[start_stage]
+        message = f"No {start_stage} artifacts to process under {expected}"
         print(f"  [ERROR] {message}")
         registry.update_archive(type_, n, error=message)
         return {"total": 0, "ready": 0, "failed": 1, "skipped": 0}
 
-    # --- Stage 4: Delete past graphs when downstream stages are forced ---
-    should_purge_graphs = (
-        not force.relabel_only
-        and (
-            force.download
-            or force.graph
-            or force.compile
-            or force.extract_inner
-        )
-    )
-    if should_purge_graphs:
-        print(f"  [purge] deleting past graphs of archive {type_}/archive_{n}")
-        _rmdir_safe(cfg.graphs_path_for(type_, n))
-
-    # --- Stage 5: Process each project (parallel) ---
     output_dir = cfg.graphs_path_for(type_, n)
     results = _process_projects_parallel(
         type_=type_,
         n=n,
-        inner_archives=inner_archives,
+        project_refs=project_refs,
+        start_stage=start_stage,
         extract_dir=extract_dir,
         output_dir=output_dir,
         cfg=cfg,
@@ -182,7 +169,7 @@ def process_archive(
     registry.update_archive(type_, n, status="READY")
 
     # --- Cleanup intermediate files if configured ---
-    if not force.relabel_only and cfg.delete_source_after_compile:
+    if start_stage == "source" and cfg.delete_source_after_compile:
         _rmdir_safe(extract_dir)
         print(f"  [purge] deleted extracted source dir")
 
@@ -197,7 +184,8 @@ def process_archive(
 def _process_projects_parallel(
     type_: str,
     n: int,
-    inner_archives: list[Path],
+    project_refs: list[Path],
+    start_stage: str,
     extract_dir: Path,
     output_dir: Path,
     cfg: Config,
@@ -205,7 +193,7 @@ def _process_projects_parallel(
     label_store: Optional[LabelStore],
     force: ForceOptions,
 ) -> dict:
-    summary = {"total": len(inner_archives), "ready": 0, "failed": 0, "skipped": 0}
+    summary = {"total": len(project_refs), "ready": 0, "failed": 0, "skipped": 0}
     progress = _ArchiveProgress(summary["total"])
     progress._render()
 
@@ -232,7 +220,7 @@ def _process_projects_parallel(
                     registry.update_project(type_, n, project_name, status="INVALID")
                     return "skipped"
 
-            if force.relabel_only:
+            if start_stage == "label":
                 outcome = _relabel_only(
                     type_, n, project_name, rec, label_store, registry, cfg=cfg
                 )
@@ -240,25 +228,40 @@ def _process_projects_parallel(
                 progress.log(f"{project_id} | {outcome} | {time.perf_counter() - started_at:.1f}s")
                 return outcome
 
-            project_dir = _resolve_project_dir(
-                rec=rec,
-                inner_tarball=project_ref,
-                extract_dir=extract_dir,
-                force=force,
-            )
+            if start_stage == "graph":
+                ll_path = project_ref.resolve()
+                if not ll_path.is_file():
+                    raise FileNotFoundError(f"LLVM IR not found: {ll_path}")
+                dump_path = cfg.pragma_dump_path_for(type_, n, project_name).resolve()
+                if not dump_path.is_file():
+                    raise FileNotFoundError(
+                        f"Vitis pragma dump not found for retained IR: {dump_path}"
+                    )
+                registry.update_project(
+                    type_, n, project_name, ll_path=str(ll_path)
+                )
+            else:
+                project_dir = _resolve_project_dir(
+                    rec=rec,
+                    inner_tarball=project_ref,
+                    extract_dir=extract_dir,
+                    force=force,
+                )
 
-            kernel_name = project_dir.resolve().name
-            registry.update_project(type_, n, project_name, kernel_name=kernel_name)
+                kernel_name = project_dir.resolve().name
+                registry.update_project(
+                    type_, n, project_name, kernel_name=kernel_name
+                )
 
-            ll_path = _resolve_ll_path(
-                type_=type_,
-                n=n,
-                project_name=project_name,
-                project_dir=project_dir,
-                cfg=cfg,
-                registry=registry,
-                force=force,
-            )
+                ll_path = _resolve_ll_path(
+                    type_=type_,
+                    n=n,
+                    project_name=project_name,
+                    project_dir=project_dir,
+                    cfg=cfg,
+                    registry=registry,
+                    force=force,
+                )
             progress.mark("ir")
 
             graph_path = _resolve_graph_path(
@@ -277,20 +280,18 @@ def _process_projects_parallel(
 
             if label_store:
                 label = label_store.get(project_name)
-                if label:
-                    # ``rec`` predates forced compilation/graphing. Its old
-                    # READY/label fields cannot tell us whether graph_path
-                    # was just recreated, so always attach the authoritative
-                    # label for every project that reaches this stage.
-                    attach_label_to_graph(graph_path, label)
-                    progress.mark("label")
-                    registry.update_project(
-                        type_, n, project_name,
-                        status="READY",
-                        label=label,
-                    )
-                else:
-                    registry.update_project(type_, n, project_name, status="UNLABELED")
+            else:
+                label = rec.get("label") if rec else None
+            if label:
+                # Reattach either the explicitly supplied authoritative label
+                # or the retained registry label after recreating graph JSON.
+                attach_label_to_graph(graph_path, label)
+                progress.mark("label")
+                registry.update_project(
+                    type_, n, project_name,
+                    status="READY",
+                    label=label,
+                )
             else:
                 registry.update_project(type_, n, project_name, status="UNLABELED")
 
@@ -311,9 +312,9 @@ def _process_projects_parallel(
             progress.log(f"{project_id} | failed | {error[:500]}")
             return "failed"
 
-    workers = min(cfg.num_workers, len(inner_archives))
+    workers = min(cfg.num_workers, len(project_refs))
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(process_one, ref): ref for ref in inner_archives}
+        futures = {pool.submit(process_one, ref): ref for ref in project_refs}
         for future in as_completed(futures):
             result = future.result()
             summary[result] += 1
@@ -328,37 +329,30 @@ def _process_projects_parallel(
 # ---------------------------------------------------------------------------
 
 def _project_name_from_ref(ref: Path) -> str:
-    if ref.suffix == ".json":
-        return ref.stem
-    return ref.stem.replace(".tar", "")
+    return ref.name.removesuffix(".tar.gz") if ref.name.endswith(".tar.gz") else ref.stem
 
 
-def _existing_graph_work_items(
+def _existing_ir_work_items(
     type_: str,
     n: int,
     cfg: Config,
-    registry: Registry,
 ) -> list[Path]:
-    """Graph JSON paths for relabel when inner tarballs are missing."""
-    graphs_dir = cfg.graphs_path_for(type_, n)
-    seen: set[Path] = set()
-    items: list[Path] = []
+    """Canonical retained LLVM paths for a graph-stage run."""
 
-    for rec in registry.projects_for_archive(type_, n):
-        gp = rec.get("graph_path")
-        if gp:
-            path = Path(gp)
-            if path.exists() and path not in seen:
-                seen.add(path)
-                items.append(path)
-                continue
-        candidate = graphs_dir / f"{rec['name']}.json"
-        if candidate.exists() and candidate not in seen:
-            seen.add(candidate)
-            items.append(candidate)
+    items = sorted(cfg.ll_archive_dir_for(type_, n).glob("*.ll"))
 
-    if not items and graphs_dir.exists():
-        items = sorted(graphs_dir.glob("*.json"))
+    missing_dumps = [
+        cfg.pragma_dump_path_for(type_, n, item.stem)
+        for item in items
+        if not cfg.pragma_dump_path_for(type_, n, item.stem).is_file()
+    ]
+    if missing_dumps:
+        preview = ", ".join(str(path) for path in missing_dumps[:3])
+        suffix = " ..." if len(missing_dumps) > 3 else ""
+        raise FileNotFoundError(
+            "Cannot regraph retained LLVM without matching pragma dumps: "
+            f"{preview}{suffix}"
+        )
 
     return items
 
@@ -451,7 +445,7 @@ def _resolve_ll_path(
     registry: Registry,
     force: ForceOptions,
 ) -> Path:
-    if force.compile:
+    if force.any:
         return compile_project_to_ll(
             type_, n, project_name, project_dir, cfg, registry, force=True
         )
@@ -476,7 +470,7 @@ def _resolve_graph_path(
     registry: Registry,
     force: ForceOptions,
 ) -> Path:
-    if force.graph:
+    if force.any:
         return graph_project(
             type_, n, project_name, ll_path, output_dir, cfg, registry, force=True
         )

@@ -59,34 +59,95 @@ def parse_archives(s: str) -> list[int]:
     return sorted(set(result))
 
 
-def parse_types(s: str) -> list[str]:
-    """
-    Parse type spec. "all" expands to all kernel types.
-    """
-    if s.strip().lower() == "all":
+def parse_types(values: str | list[str]) -> list[str]:
+    """Normalize one or more kernel type values; ``all`` selects every type."""
+    raw_values = [values] if isinstance(values, str) else values
+    types = [
+        part.strip()
+        for value in raw_values
+        for part in value.split(",")
+        if part.strip()
+    ]
+    if "all" in types:
         return list(KERNEL_TYPES)
-    return [t.strip() for t in s.split(",")]
+    unknown = sorted(set(types) - set(KERNEL_TYPES))
+    if unknown:
+        raise ValueError(f"Unknown kernel type(s): {', '.join(unknown)}")
+    return list(dict.fromkeys(types))
 
 
-LABEL_TYPE_FILENAME_KEYWORDS = {
-    "2layer": ["2layer"],
-    "3layer": ["3layer"],
-    "conv1d": ["conv1d"],
-    "conv2d": ["conv2d"],
-    "dense_latency": ["latency"],
-    "dense_resource": ["resource"],
-    "exemplar": ["exemplar"],
-    "rule4ml": ["2_20"],
+def discover_archives(type_: str, cfg: Config, registry: Registry, stage: str) -> list[int]:
+    """Discover archive numbers from the artifact consumed by ``stage``."""
+    if stage == "graph":
+        root = cfg.ll_dir / type_
+        pattern = "*.ll"
+    elif stage == "label":
+        root = cfg.graphs_dir / type_
+        pattern = "*.json"
+    else:
+        return sorted({rec["n"] for rec in registry.list_archives(type_=type_)})
+
+    archives = []
+    for path in sorted(root.glob("archive_*")):
+        if path.is_dir() and next(path.glob(pattern), None) is not None:
+            try:
+                archives.append(int(path.name.removeprefix("archive_")))
+            except ValueError:
+                continue
+    return archives
+
+
+def resolve_archives(
+    spec: str,
+    type_: str,
+    cfg: Config,
+    registry: Registry,
+    stage: str,
+) -> list[int]:
+    if spec.lower() != "all":
+        return parse_archives(spec)
+    archives = discover_archives(type_, cfg, registry, stage)
+    if not archives:
+        raise FileNotFoundError(
+            f"No {stage} artifacts found for kernel type {type_}"
+        )
+    return archives
+
+
+LABEL_PATH_KEYWORDS = {
+    "2layer": ("2layer",),
+    "3layer": ("3layer",),
+    "conv1d": ("conv1d",),
+    "conv2d": ("conv2d",),
+    "dense_latency": ("dense_latency", "latency"),
+    "dense_resource": ("dense_resource", "resource"),
+    "exemplar": ("exemplar",),
+    "rule4ml": ("rule4ml", "2_20"),
 }
 
 
-def label_file_matches_types(path: Path, types: list[str]) -> bool:
-    """Return True if the file name matches one of the requested label types."""
-    name = path.name.lower()
-    keywords = set()
-    for type_ in types:
-        keywords.update(LABEL_TYPE_FILENAME_KEYWORDS.get(type_, [type_.lower()]))
-    return any(keyword in name for keyword in keywords)
+def find_label_jsons(inputs: list[str], type_: str) -> list[str]:
+    """Find only one kernel type's label JSONs under files/directories."""
+    paths: set[Path] = set()
+    for value in inputs:
+        path = Path(value)
+        if path.is_dir():
+            keywords = LABEL_PATH_KEYWORDS[type_]
+            paths.update(
+                candidate
+                for candidate in path.rglob("*.json")
+                if any(
+                    keyword in candidate.relative_to(path).as_posix().lower()
+                    for keyword in keywords
+                )
+            )
+        elif path.is_file() and path.suffix.lower() == ".json":
+            paths.add(path)
+        else:
+            raise FileNotFoundError(
+                f"Label path is not a JSON file or directory: {path}"
+            )
+    return [str(path) for path in sorted(paths)]
 
 
 # ---------------------------------------------------------------------------
@@ -95,40 +156,6 @@ def label_file_matches_types(path: Path, types: list[str]) -> bool:
 
 def cmd_fetch(args, cfg: Config, registry: Registry):
     types = parse_types(args.type)
-    archives = parse_archives(args.archives)
-
-    # Load label store if provided
-    label_store = None
-    if args.labels:
-        label_paths: list[str] = []
-        for label_arg in args.labels:
-            label_root = Path(label_arg)
-            if label_root.is_dir():
-                matched_files = [
-                    path for path in sorted(label_root.rglob("*.json"))
-                    if label_file_matches_types(path, types)
-                ]
-                label_paths.extend(str(path) for path in matched_files)
-            elif label_root.is_file() and label_root.suffix.lower() == ".json":
-                if label_file_matches_types(label_root, types):
-                    label_paths.append(str(label_root))
-                else:
-                    print(
-                        f"[INFO] Skipping label file {label_root} because it does not match requested types {types}"
-                    )
-            else:
-                raise FileNotFoundError(f"Label path not found or not a JSON file: {label_root}")
-
-        if not label_paths:
-            raise FileNotFoundError(
-                f"No JSON label files matching types {types} found in provided label paths: {args.labels}"
-            )
-
-        print(f"Loading labels from {args.labels}...")
-        label_store = LabelStore.from_json(label_paths)
-        print(f"  Loaded {len(label_store)} label entries")
-
-    total_summary = {"total": 0, "ready": 0, "failed": 0, "skipped": 0}
 
     force = ForceOptions.from_cli(
         force_all=args.force,
@@ -138,9 +165,37 @@ def cmd_fetch(args, cfg: Config, registry: Registry):
         force_regraph=args.force_regraph,
         force_relabel=args.force_relabel,
     )
+    archives_by_type = {
+        type_: resolve_archives(
+            args.archives, type_, cfg, registry, force.start_stage
+        )
+        for type_ in types
+    }
+    print(
+        "Selected archives: "
+        + "; ".join(
+            f"{type_}={','.join(map(str, archives_by_type[type_]))}"
+            for type_ in types
+        )
+    )
+
+    total_summary = {"total": 0, "ready": 0, "failed": 0, "skipped": 0}
 
     for type_ in types:
-        for n in archives:
+        label_store = None
+        if args.labels:
+            label_paths = find_label_jsons(args.labels, type_)
+            if not label_paths:
+                raise FileNotFoundError(
+                    f"No label JSON files found for {type_} under: {args.labels}"
+                )
+            print(
+                f"Loading {type_} labels from {len(label_paths)} JSON file(s)..."
+            )
+            label_store = LabelStore.from_json(label_paths)
+            print(f"  Loaded {len(label_store)} {type_} label entries")
+
+        for n in archives_by_type[type_]:
             summary = process_archive(
                 type_=type_,
                 n=n,
@@ -151,6 +206,7 @@ def cmd_fetch(args, cfg: Config, registry: Registry):
             )
             for k in total_summary:
                 total_summary[k] += summary.get(k, 0)
+        del label_store
 
     print(f"\n{'='*60}")
     print(f"FETCH COMPLETE: {total_summary}")
@@ -229,8 +285,12 @@ def cmd_reconstruct(args, cfg: Config):
 
 def cmd_retry(args, cfg: Config, registry: Registry):
     """Re-process all FAILED projects (optionally filtered by type)."""
-    type_filter = args.type if args.type != "all" else None
-    failed = registry.list_projects(status="FAILED", type_=type_filter)
+    types = set(parse_types(args.type))
+    failed = [
+        project
+        for project in registry.list_projects(status="FAILED")
+        if project["type"] in types
+    ]
 
     if not failed:
         print("No FAILED projects found.")
@@ -270,21 +330,24 @@ def main():
 
     # --- fetch ---
     p_fetch = subparsers.add_parser("fetch", help="Download and process archives")
-    p_fetch.add_argument("--type", required=True,
-                         help="Kernel type(s): '2layer', 'conv1d,conv2d', or 'all'")
+    p_fetch.add_argument(
+        "--type",
+        required=True,
+        nargs="+",
+        choices=[*KERNEL_TYPES, "all"],
+        help="One or more kernel types, or 'all'",
+    )
     p_fetch.add_argument("--archives", required=True,
-                         help="Archive numbers: '1', '1-10', or '1,3,5'")
+                         help="Archive numbers: '1', '1-10', '1,3,5', or 'all'")
     p_fetch.add_argument("--labels",
                          nargs="+",          # one or more values
                          default=None,
-                         help="Path(s) to label JSON file(s) or directories containing them")
+                         help="Label JSON file(s) or directories to scan recursively")
     p_fetch.add_argument("--label-name-col", default="project_name",
                          help="Column in CSV that holds the project name")
     force_group = p_fetch.add_argument_group(
         "force options",
-        "Re-run specific pipeline stages. Each flag only forces its own stage; "
-        "earlier stages still run when needed but reuse cached artifacts unless "
-        "their force flag is also set.",
+        "Start at the selected forced stage and rebuild every downstream stage.",
     )
     force_group.add_argument(
         "--force",
@@ -309,7 +372,7 @@ def main():
     force_group.add_argument(
         "--force-regraph",
         action="store_true",
-        help="Re-build ProGraML graphs",
+        help="Re-build graphs from retained .ll and .pragmas.log files",
     )
     force_group.add_argument(
         "--force-relabel",
@@ -319,8 +382,13 @@ def main():
 
     # --- purge ---
     p_purge = subparsers.add_parser("purge", help="Delete local files to free space")
-    p_purge.add_argument("--type", default="all",
-                         help="Kernel type(s) or 'all'")
+    p_purge.add_argument(
+        "--type",
+        nargs="+",
+        choices=[*KERNEL_TYPES, "all"],
+        default=["all"],
+        help="One or more kernel types, or 'all'",
+    )
     p_purge.add_argument("--archives", default=None,
                          help="Archive numbers (required unless --all-cache)")
     p_purge.add_argument("--level", default="cache",
@@ -347,8 +415,13 @@ def main():
 
     # --- retry ---
     p_retry = subparsers.add_parser("retry", help="Retry failed projects")
-    p_retry.add_argument("--type", default="all",
-                          help="Kernel type(s) or 'all'")
+    p_retry.add_argument(
+        "--type",
+        nargs="+",
+        choices=[*KERNEL_TYPES, "all"],
+        default=["all"],
+        help="One or more kernel types, or 'all'",
+    )
 
     # --- init-config ---
     p_init = subparsers.add_parser("init-config",

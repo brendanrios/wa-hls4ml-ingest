@@ -45,11 +45,14 @@ python -m hls4ml_pipeline fetch \
 
 # Process multiple types
 python -m hls4ml_pipeline fetch \
-    --type conv1d,conv2d \
+    --type conv1d conv2d \
     --archives 1-3
 
-# Process everything
-python -m hls4ml_pipeline fetch --type all --archives 1-10
+# Regraph every retained kernel/archive without source cache or downloads
+python -m hls4ml_pipeline fetch \
+    --type all \
+    --archives all \
+    --force-regraph
 ```
 
 ### 3. Check status
@@ -89,3 +92,5 @@ preserve existing graphs; only explicit force flags rebuild them.
 
 See [docs/DATA_LIFECYCLE.md](docs/DATA_LIFECYCLE.md) for the recommended backup,
 manifest, and recovery workflow.
+The injected pragma-node contract is documented in
+[docs/PRAGMA_SCHEMA.md](docs/PRAGMA_SCHEMA.md).

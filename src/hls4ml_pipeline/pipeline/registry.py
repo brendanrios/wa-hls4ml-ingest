@@ -26,7 +26,7 @@ PROJECT_STATES = ["PENDING", "COMPILED", "GRAPHED", "UNLABELED", "READY", "FAILE
 
 KERNEL_TYPES = [
     "2layer", "3layer", "conv1d", "conv2d",
-    "dense_latency", "dense_resource", "exemplar"
+    "dense_latency", "dense_resource", "exemplar", "rule4ml",
 ]
 
 # ---------------------------------------------------------------------------
