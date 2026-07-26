@@ -92,5 +92,10 @@ preserve existing graphs; only explicit force flags rebuild them.
 
 See [docs/DATA_LIFECYCLE.md](docs/DATA_LIFECYCLE.md) for the recommended backup,
 manifest, and recovery workflow.
+The current HLS4ML project → LLVM → pragma-augmented JSON workflow, its
+limitations, and possible successor representations are documented in
+[docs/HLS_PROJECT_TO_JSON_GRAPH.md](docs/HLS_PROJECT_TO_JSON_GRAPH.md).
 The injected pragma-node contract is documented in
 [docs/PRAGMA_SCHEMA.md](docs/PRAGMA_SCHEMA.md).
+A read-only attachment audit and the current Conv1D archive 1 findings are in
+[docs/PRAGMA_ATTACHMENT_AUDIT.md](docs/PRAGMA_ATTACHMENT_AUDIT.md).

@@ -59,7 +59,12 @@ def graph_project(
         dump_path = cfg.pragma_dump_path_for(type_, n, project_name)
         if not dump_path.is_file():
             raise FileNotFoundError(f"Vitis pragma dump not found: {dump_path}")
-        inject_vitis_pragmas(graph_path, dump_path)
+        inject_vitis_pragmas(
+            graph_path,
+            dump_path,
+            project_dir=Path(rec["project_dir"]),
+            cfg=cfg,
+        )
     except Exception as e:
         err = str(e)[:500]
         registry.update_project(type_, n, project_name, status="FAILED", error=err)

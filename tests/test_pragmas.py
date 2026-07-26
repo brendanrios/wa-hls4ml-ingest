@@ -59,6 +59,7 @@ class PragmaInjectionTests(unittest.TestCase):
             "PragmaFunction=kernel_XLX_SEP_ "
             "PragmaOptions=variable=weights type=cyclic factor=4 dim=1 "
             "[-Wdump-hls-pragmas]\n"
+            "#pragma HLS ARRAY_PARTITION variable=weights complete\n"
         )
 
         with tempfile.TemporaryDirectory() as temp:
@@ -88,7 +89,13 @@ class PragmaInjectionTests(unittest.TestCase):
                     "variable": ["weights"],
                 },
             )
-            self.assertEqual(features["anchor_reason"], ["llvm.sideeffect"])
+            self.assertEqual(features["anchor_reason"], ["carrier_exact"])
+            self.assertEqual(features["attachment_confidence"], ["exact"])
+            self.assertEqual(features["full_text"], [dump.splitlines()[0]])
+            self.assertEqual(
+                features["pragma_text"],
+                ["#pragma HLS ARRAY_PARTITION variable=weights complete"],
+            )
             pragma_id = pragma_nodes[0]["id"]
             pragma_targets = {
                 link["target"]
@@ -103,6 +110,219 @@ class PragmaInjectionTests(unittest.TestCase):
             self.assertEqual(
                 sum(node["type"] == 3 for node in reinjected["nodes"]), 1
             )
+
+    def test_variable_identity_fans_out_only_to_same_object_occurrences(self):
+        graph = {
+            "graph": {"function": [{"name": "kernel"}]},
+            "nodes": [
+                {
+                    "id": 0,
+                    "type": 0,
+                    "text": "entry",
+                    "function": 0,
+                    "block": 0,
+                    "features": {"full_text": ["define void @kernel()"]},
+                },
+                {
+                    "id": 1,
+                    "type": 1,
+                    "text": "i32*",
+                    "function": 0,
+                    "block": 0,
+                    "features": {"full_text": ["%weights = alloca i32"]},
+                },
+                {
+                    "id": 2,
+                    "type": 1,
+                    "text": "i32*",
+                    "function": 0,
+                    "block": 1,
+                    "features": {"full_text": ["%weights.addr = phi i32*"]},
+                },
+                {
+                    "id": 3,
+                    "type": 0,
+                    "text": "load",
+                    "function": 0,
+                    "block": 1,
+                    "features": {"full_text": ["%v = load i32, i32* %weights"]},
+                },
+            ],
+            "links": [],
+        }
+        dump = (
+            "/tmp/source.cpp:2:1: warning: HLS pragma dump "
+            "PragmaType=INTERFACE_XLX_SEP_ PragmaFunction=kernel_XLX_SEP_ "
+            "PragmaOptions=port=weights mode=m_axi [-Wdump-hls-pragmas]\n"
+        )
+
+        injected = self._inject(graph, dump)
+        pragma = next(node for node in injected["nodes"] if node["type"] == 3)
+        targets = {
+            link["target"]
+            for link in injected["links"]
+            if link["source"] == pragma["id"] and link["flow"] == 3
+        }
+        self.assertEqual(targets, {1, 2})
+        self.assertEqual(
+            pragma["features"]["anchor_reason"], ["variable_identity"]
+        )
+
+    def test_stream_dump_reconciles_with_pipe_depth_carrier(self):
+        graph = {
+            "graph": {"function": [{"name": "kernel"}]},
+            "nodes": [
+                {
+                    "id": 0,
+                    "type": 0,
+                    "text": "call",
+                    "function": 0,
+                    "block": 0,
+                    "features": {
+                        "full_text": [
+                            'call void @llvm.sideeffect() [ "xlx_reqd_pipe_depth"(%fifo, i32 4) ]'
+                        ]
+                    },
+                },
+                {
+                    "id": 1,
+                    "type": 1,
+                    "text": "ptr",
+                    "function": 0,
+                    "block": 0,
+                    "features": {"full_text": ["%fifo = alloca i8"]},
+                },
+            ],
+            "links": [],
+        }
+        dump = (
+            "/tmp/source.cpp:3:1: warning: HLS pragma dump "
+            "PragmaType=STREAM_XLX_SEP_ PragmaFunction=kernel_XLX_SEP_ "
+            "PragmaOptions=variable=fifo depth=4 [-Wdump-hls-pragmas]\n"
+        )
+
+        injected = self._inject(graph, dump)
+        pragmas = [node for node in injected["nodes"] if node["type"] == 3]
+        self.assertEqual(len(pragmas), 1)
+        self.assertEqual(pragmas[0]["text"], "pragma.stream")
+        self.assertEqual(
+            pragmas[0]["features"]["anchor_reason"], ["carrier_exact"]
+        )
+
+    def test_global_carrier_fans_out_to_all_exact_constant_occurrences(self):
+        symbol = "_ZZ3foovE1x"
+        graph = {
+            "graph": {"function": [{"name": "_Z3foov"}]},
+            "nodes": [
+                {
+                    "id": 0,
+                    "type": 0,
+                    "text": "call",
+                    "function": 0,
+                    "block": 0,
+                    "features": {
+                        "full_text": [
+                            f'call void @llvm.sideeffect() [ "xlx_array_partition"(@{symbol}, i32 2) ]'
+                        ]
+                    },
+                },
+                {
+                    "id": 1,
+                    "type": 2,
+                    "text": "ptr",
+                    "function": 0,
+                    "block": 0,
+                    "features": {"full_text": [f"@{symbol} = internal global"]},
+                },
+                {
+                    "id": 2,
+                    "type": 2,
+                    "text": "ptr",
+                    "function": 0,
+                    "block": 1,
+                    "features": {"full_text": [f"i32* @{symbol}"]},
+                },
+            ],
+            "links": [],
+        }
+        dump = (
+            "/tmp/source.cpp:4:1: warning: HLS pragma dump "
+            "PragmaType=ARRAY_PARTITION_XLX_SEP_ PragmaFunction=foo_XLX_SEP_ "
+            "PragmaOptions=variable=x factor=2 [-Wdump-hls-pragmas]\n"
+        )
+
+        injected = self._inject(graph, dump)
+        pragma = next(node for node in injected["nodes"] if node["type"] == 3)
+        targets = {
+            link["target"]
+            for link in injected["links"]
+            if link["source"] == pragma["id"] and link["flow"] == 3
+        }
+        self.assertEqual(targets, {0, 1, 2})
+        self.assertEqual(
+            pragma["features"]["resolved_global_symbols"], [symbol]
+        )
+
+    def test_function_matching_does_not_use_substrings(self):
+        graph = {
+            "graph": {"function": [{"name": "_ZN4nnet4reluEv"}]},
+            "nodes": [
+                {
+                    "id": 0,
+                    "type": 0,
+                    "text": "entry",
+                    "function": 0,
+                    "block": 0,
+                    "features": {"full_text": ["entry"]},
+                }
+            ],
+            "links": [],
+        }
+        dump = (
+            "/tmp/source.cpp:1:1: warning: HLS pragma dump "
+            "PragmaType=PIPELINE_XLX_SEP_ PragmaFunction=elu_XLX_SEP_ "
+            "PragmaOptions=II=1 [-Wdump-hls-pragmas]\n"
+        )
+
+        injected = self._inject(graph, dump)
+        self.assertFalse(any(node["type"] == 3 for node in injected["nodes"]))
+        self.assertEqual(
+            injected["pragma_injection"]["unmatched_records"][0]["function"],
+            "elu",
+        )
+
+    def test_unresolved_variable_does_not_fall_back_to_function_entry(self):
+        graph = {
+            "graph": {"function": [{"name": "kernel"}]},
+            "nodes": [
+                {
+                    "id": 0,
+                    "type": 0,
+                    "text": "entry",
+                    "function": 0,
+                    "block": 0,
+                    "features": {"full_text": ["entry"]},
+                }
+            ],
+            "links": [],
+        }
+        dump = (
+            "/tmp/source.cpp:1:1: warning: HLS pragma dump "
+            "PragmaType=INTERFACE_XLX_SEP_ PragmaFunction=kernel_XLX_SEP_ "
+            "PragmaOptions=port=missing mode=m_axi [-Wdump-hls-pragmas]\n"
+        )
+
+        injected = self._inject(graph, dump)
+        self.assertFalse(any(node["type"] == 3 for node in injected["nodes"]))
+
+    def _inject(self, graph, dump):
+        with tempfile.TemporaryDirectory() as temp:
+            graph_path = Path(temp) / "graph.json"
+            dump_path = Path(temp) / "pragmas.log"
+            graph_path.write_text(json.dumps(graph))
+            dump_path.write_text(dump)
+            inject_vitis_pragmas(graph_path, dump_path)
+            return json.loads(graph_path.read_text())
 
     def test_unmatched_dump_record_is_retained_as_audit_metadata(self):
         graph = {"nodes": [], "links": []}

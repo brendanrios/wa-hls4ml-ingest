@@ -61,7 +61,18 @@ def _vitis_args(project_dir: Path, cfg: Config) -> list[str]:
 
 def _remove_unsupported_resource_pragmas(preprocessed: Path) -> int:
     text = preprocessed.read_text()
-    clean, count = _UNSUPPORTED_RESOURCE_PRAGMA.subn("", text)
+    # Preserve the matched line ending so Vitis diagnostics after this
+    # compatibility edit still point to the original source line.
+    clean, count = _UNSUPPORTED_RESOURCE_PRAGMA.subn(
+        lambda match: (
+            "\r\n"
+            if match.group(0).endswith("\r\n")
+            else "\n"
+            if match.group(0).endswith("\n")
+            else ""
+        ),
+        text,
+    )
     if count:
         preprocessed.write_text(clean)
     return count

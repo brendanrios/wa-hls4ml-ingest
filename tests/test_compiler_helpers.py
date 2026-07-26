@@ -20,8 +20,11 @@ class CompilerHelperTests(unittest.TestCase):
             path = Path(temp) / "source.cpp"
             path.write_text(source)
             self.assertEqual(_remove_unsupported_resource_pragmas(path), 1)
-            self.assertIn("#pragma HLS PIPELINE", path.read_text())
-            self.assertNotIn("ROM_nP_BRAM", path.read_text())
+            cleaned = path.read_text()
+            self.assertIn("#pragma HLS PIPELINE", cleaned)
+            self.assertNotIn("ROM_nP_BRAM", cleaned)
+            self.assertEqual(cleaned.count("\n"), source.count("\n"))
+            self.assertEqual(cleaned.splitlines()[2], "void f() {}")
 
     def test_collapses_only_global_initializer_body(self):
         ir = (
