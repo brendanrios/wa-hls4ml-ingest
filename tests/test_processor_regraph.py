@@ -21,6 +21,14 @@ class ProcessorRegraphTests(unittest.TestCase):
             )
 
             project_name = "project-a"
+            project_dir = cfg.source_path_for("2layer", 1, project_name)
+            (project_dir / "firmware").mkdir(parents=True)
+            (project_dir / "firmware/myproject.cpp").write_text(
+                "void myproject() {}\n"
+            )
+            (project_dir / "hls4ml_config.yml").write_text(
+                "ProjectName: myproject\n"
+            )
             ll_path = cfg.ll_path_for("2layer", 1, project_name)
             dump_path = cfg.pragma_dump_path_for("2layer", 1, project_name)
             ll_path.parent.mkdir(parents=True)
@@ -38,6 +46,7 @@ class ProcessorRegraphTests(unittest.TestCase):
                 1,
                 project_name,
                 status="READY",
+                project_dir=str(project_dir),
                 ll_path=str(ll_path),
                 label=retained_label,
             )
@@ -51,13 +60,17 @@ class ProcessorRegraphTests(unittest.TestCase):
                 cfg_,
                 registry_,
                 force=False,
+                label=None,
             ):
                 self.assertEqual((type_, n, name), ("2layer", 1, project_name))
                 self.assertEqual(retained_ll, ll_path.resolve())
                 self.assertTrue(force)
                 output_dir.mkdir(parents=True, exist_ok=True)
                 graph_path = output_dir / f"{name}.json"
-                graph_path.write_text(json.dumps({"nodes": [], "links": []}))
+                graph = {"nodes": [], "links": []}
+                if label is not None:
+                    graph["labels"] = label
+                graph_path.write_text(json.dumps(graph))
                 return graph_path
 
             with (
@@ -80,6 +93,12 @@ class ProcessorRegraphTests(unittest.TestCase):
                 patch(
                     "hls4ml_pipeline.pipeline.processor.graph_project",
                     side_effect=fake_graph,
+                ),
+                patch(
+                    "hls4ml_pipeline.pipeline.processor.attach_label_to_graph",
+                    side_effect=AssertionError(
+                        "new graph must not be rewritten to attach its label"
+                    ),
                 ),
             ):
                 summary = process_archive(

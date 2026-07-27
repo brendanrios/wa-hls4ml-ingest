@@ -24,6 +24,7 @@ def graph_project(
     cfg: Config,
     registry: Registry,
     force: bool = False,
+    label: dict | None = None,
 ) -> Path:
     """
     Convert a .ll file to a ProGraML graph JSON.
@@ -62,8 +63,10 @@ def graph_project(
         inject_vitis_pragmas(
             graph_path,
             dump_path,
+            llvm_path=ll_path,
             project_dir=Path(rec["project_dir"]),
             cfg=cfg,
+            label=label,
         )
     except Exception as e:
         err = str(e)[:500]

@@ -4,12 +4,23 @@ from pathlib import Path
 
 from hls4ml_pipeline.pipeline.compiler import (
     _collapse_static_initializers,
+    _failure_detail,
     _remove_unsupported_resource_pragmas,
     _strip_nonsemantic_metadata,
 )
 
 
 class CompilerHelperTests(unittest.TestCase):
+    def test_failure_detail_prefers_error_over_trailing_warnings(self):
+        output = (
+            "source.cpp:10:2: error: no template named 'Missing'\n"
+            "source.cpp:20:2: warning: pragma dump one\n"
+            "source.cpp:30:2: warning: pragma dump two\n"
+        )
+        detail = _failure_detail(output)
+        self.assertIn("error: no template named 'Missing'", detail)
+        self.assertNotIn("pragma dump", detail)
+
     def test_removes_only_unsupported_resource_pragma(self):
         source = (
             "#pragma HLS PIPELINE II=1\n"

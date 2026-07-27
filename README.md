@@ -85,13 +85,41 @@ python -m hls4ml_pipeline retry --type 2layer
 ## Data safety
 
 `data/registry.json` records state, but files are verified before reuse. If an
-archive's tarball and extracted cache were deliberately removed, the pipeline
-fails with an explicit `--force-download` instruction instead of silently
-redownloading or reporting an empty archive as successful. Normal retries
-preserve existing graphs; only explicit force flags rebuild them.
+archive's tarball and extracted cache were removed, the pipeline reuses its
+compact `data/source/<type>/archive_<n>/<project>/` snapshots. Each snapshot
+contains the complete `firmware/` tree and `hls4ml_config.yml`; this becomes the
+canonical source for recompilation and source-aware graph generation. If no
+retained source exists, restoring the archive requires an explicit
+`--force-download`. Normal retries preserve existing graphs; only explicit force
+flags rebuild them.
 
 See [docs/DATA_LIFECYCLE.md](docs/DATA_LIFECYCLE.md) for the recommended backup,
 manifest, and recovery workflow.
+
+To benchmark detailed per-project processing costs without changing pipeline
+state, run:
+
+```bash
+python scripts/benchmark_project_processing.py \
+    --config config.json --data-dir ../data \
+    --type conv1d --archive 1 --samples 24
+```
+
+The script recompiles and regraphs under per-project temporary directories,
+reports compilation, ProGraML, block enrichment, pragma attachment, numeric
+resolution, JSON timing, batch throughput, and effective concurrency, then
+deletes all generated artifacts. It defaults to `num_workers` from the config;
+pass `--workers 1` for a sequential baseline or `--workers N` to test a
+specific concurrency. Pass
+`--output report.json` only when a persistent machine-readable report is wanted.
+Only projects with valid synthesis labels are eligible. Labels are read from
+`registry.json` by default; use `--labels` with the same JSON files/directories
+passed to `fetch` if the registry does not retain them.
+
+Production archive processing uses isolated project processes. Workers write
+only project-specific artifacts and use private temporary registries; the
+parent process is the sole writer of `data/registry.json`.
+
 The current HLS4ML project → LLVM → pragma-augmented JSON workflow, its
 limitations, and possible successor representations are documented in
 [docs/HLS_PROJECT_TO_JSON_GRAPH.md](docs/HLS_PROJECT_TO_JSON_GRAPH.md).

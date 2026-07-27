@@ -8,7 +8,8 @@ derived artifacts with different rebuild costs.
 
 | Tier | Artifacts | Policy |
 |---|---|---|
-| Source | outer/inner archives, extracted HLS projects, label JSON | Preserve until the corresponding graph set is validated and backed up. |
+| Source | compact project snapshots, label JSON | Keep. Each snapshot contains `firmware/` and `hls4ml_config.yml`, sufficient for recompilation and source-aware graph enrichment. |
+| Disposable source cache | outer/inner archives and full extracted HLS projects | Replace with compact project snapshots after processing. |
 | Expensive derived | normalized LLVM IR, pragma dumps, graph JSON | Keep graph JSON and pragma dumps. LLVM may be deleted after a sampled rebuild check. |
 | Cheap derived | vocabularies, PyG tensors, EDA tables | Rebuild from a frozen graph manifest when the feature schema changes. |
 | Experiment | configs, split manifests, checkpoints, metrics | Keep config and split identity with every result. Checkpoints are optional after final metrics are exported. |
@@ -33,7 +34,24 @@ is missing but LLVM and its pragma dump exist, re-run only graphing. When only
 source exists, re-run compilation and graphing. Redownload an archive only when
 all local source forms are absent, and do it explicitly with `--force-download`.
 
-## Before deleting source caches
+## Compact retained source
+
+With `delete_source_after_compile=true`, each extracted project is reduced to:
+
+```text
+data/source/<type>/archive_<n>/<project_name>/
+  hls4ml_config.yml
+  firmware/
+```
+
+The complete `firmware/` tree is copied without filtering, so generated headers,
+weights, `nnet_utils`, `ap_types`, and future include files remain available.
+This compact path becomes the registry's canonical `project_dir` before
+compilation and graph generation. Once every project has a validated compact
+snapshot, the full extracted archive is deleted. Compilation retries then use
+`data/source/` directly without downloading or extracting the archive again.
+
+## Before deleting derived artifacts
 
 - Confirm every expected project is `READY`, `UNLABELED`, or intentionally
   `INVALID`; investigate `FAILED`.
@@ -41,4 +59,4 @@ all local source forms are absent, and do it explicitly with `--force-download`.
 - Re-open a sample of graph JSON and run tensorization.
 - Copy graph manifests and the registry to a second disk or durable cloud
   location.
-- Keep a small representative source archive for end-to-end regression checks.
+- Back up `data/source/`; cache purges intentionally leave it untouched.

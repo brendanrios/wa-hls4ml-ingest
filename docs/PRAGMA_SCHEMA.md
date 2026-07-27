@@ -22,11 +22,14 @@ Each injected pragma node has these single-value feature lists:
 - `carrier_arguments`: raw LLVM carrier operands, when present;
 - `target_names`, `reported_function`, `source_file`, and `source_line`:
   provenance;
-- `attachment_schema_version`: currently `"2"`;
+- `attachment_schema_version`: currently `"3"`;
 - `attachment_confidence`: `exact`, `coarse_scope`, or `carrier_only`;
 - `resolved_global_symbols`: exact LLVM global symbols found in a carrier;
 - `anchor_reason`: `carrier_exact`, `variable_identity`,
-  `function_scope_entry`, or `carrier_only`.
+  `source_loop_label`, `function_scope_entry_block`, `function_scope_entry`,
+  or `carrier_only`;
+- `source_loop_label`: the exact source/LLVM loop label for a
+  `source_loop_label` attachment, otherwise empty.
 
 Target names are represented semantically by `FLOW_PRAGMA` edges and are not
 included in learned node features. A local object attaches to every variable
@@ -41,8 +44,26 @@ Dump and carrier records match only with compatible directives, an exact
 target, and exact function/global-owner evidence. Source `STREAM` and LLVM
 `reqd_pipe_depth` are one explicit compatibility pair; their depths must agree
 when both are present. A target-bearing record that cannot resolve remains
-unmatched. Target-free function/loop directives use the exact function entry
-as a clearly labeled coarse scope anchor.
+unmatched. A target-free pragma lexically enclosed by a labelled source loop
+attaches to the same-named LLVM basic-block node in every exact concrete
+function specialization. Other target-free directives use the function's LLVM
+entry block as a clearly labelled coarse scope anchor. The first-instruction
+fallback remains only for injection without block enrichment.
+
+Attachment schema 3 also introduces LLVM basic-block nodes:
+
+- `type: 4`, with stable text `llvm.basic_block`;
+- exact LLVM block name in `features.name`;
+- `features.is_source_loop` indicating that the name was recovered as an
+  enclosing source loop label;
+- bidirectional block/instruction membership and block CFG edges using
+  `flow: 4`.
+
+The tensor schema represents these as `block` nodes and the relations
+`block -> instruction`, `instruction -> block`, and `block -> block`.
+Loop pragmas use `pragma -> block`. Exact names remain inspectable JSON
+provenance; learned block features use only stable entry/named/source-loop
+flags.
 
 Compiler dump records that cannot be tied to an instantiated graph function
 are kept under top-level `pragma_injection.unmatched_records`. They are not
@@ -66,5 +87,5 @@ durable `.pragmas.log` so the explicit schema can be extended and graphs
 regenerated without recompiling LLVM.
 
 Because ProGraML represents LLVM globals as constants, the tensor schema
-includes `("pragma", "applies_to", "constant")`. Existing tensors must be
-rebuilt after regenerating graphs with attachment schema version 2.
+includes `("pragma", "applies_to", "constant")`. Existing graphs and tensors
+must be rebuilt for attachment schema version 3 and its block nodes.

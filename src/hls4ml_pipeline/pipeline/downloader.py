@@ -9,6 +9,7 @@ independently.
 
 import shutil
 import tarfile
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -164,6 +165,115 @@ def list_inner_archives(extract_dir: Path) -> list[Path]:
     Sorting ensures deterministic ordering across runs.
     """
     return sorted(extract_dir.glob("*.tar.gz"))
+
+
+def extract_inner_source(
+    inner_tarball: Path,
+    destination: Path,
+    force: bool = False,
+) -> tuple[Path, str | None]:
+    """Stream only the source files required by the pipeline from an inner archive.
+
+    wa-hls4ml project archives can contain gigabytes of synthesis output even
+    though later processing needs only ``firmware/`` and
+    ``hls4ml_config.yml``. Generated archives group those entries together near
+    the beginning, so extraction stops at the first later member.
+    """
+
+    destination = destination.resolve()
+    if destination.exists() and not force:
+        _validate_inner_source(destination)
+        return destination, _inner_archive_root(inner_tarball)
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(
+        tempfile.mkdtemp(prefix=f".{destination.name}.", dir=destination.parent)
+    )
+    root_name: str | None = None
+    firmware_seen = False
+    config_seen = False
+
+    try:
+        with tarfile.open(inner_tarball, "r|gz") as tar:
+            for member in tar:
+                parts = tuple(
+                    part
+                    for part in Path(member.name).parts
+                    if part not in ("", ".")
+                )
+                if not parts:
+                    continue
+                if member.name.startswith("/") or ".." in parts:
+                    raise ValueError(
+                        f"Unsafe path in {inner_tarball.name}: {member.name}"
+                    )
+
+                if root_name is None:
+                    root_name = parts[0]
+                elif parts[0] != root_name:
+                    raise ValueError(
+                        f"Multiple project roots in {inner_tarball.name}: "
+                        f"{root_name!r} and {parts[0]!r}"
+                    )
+
+                relative = parts[1:]
+                is_firmware = bool(relative) and relative[0] == "firmware"
+                is_config = relative == ("hls4ml_config.yml",)
+                selected = is_firmware or is_config
+
+                if firmware_seen and config_seen and not selected:
+                    break
+                if not selected:
+                    continue
+
+                target = staging.joinpath(*relative)
+                if member.isdir():
+                    target.mkdir(parents=True, exist_ok=True)
+                elif member.isfile():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    source = tar.extractfile(member)
+                    if source is None:
+                        raise RuntimeError(
+                            f"Could not read {member.name} from {inner_tarball.name}"
+                        )
+                    with source, target.open("wb") as output:
+                        shutil.copyfileobj(source, output)
+                    target.chmod(member.mode)
+                else:
+                    raise ValueError(
+                        f"Unsupported source entry in {inner_tarball.name}: "
+                        f"{member.name}"
+                    )
+
+                firmware_seen = firmware_seen or is_firmware
+                config_seen = config_seen or is_config
+
+        _validate_inner_source(staging)
+        if destination.exists():
+            shutil.rmtree(destination)
+        staging.replace(destination)
+        return destination, root_name
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
+def _validate_inner_source(project_dir: Path) -> None:
+    if not (project_dir / "firmware").is_dir():
+        raise FileNotFoundError(f"Firmware directory not found: {project_dir}")
+    if not (project_dir / "hls4ml_config.yml").is_file():
+        raise FileNotFoundError(f"hls4ml config not found: {project_dir}")
+
+
+def _inner_archive_root(inner_tarball: Path) -> str:
+    with tarfile.open(inner_tarball, "r|gz") as tar:
+        for member in tar:
+            parts = tuple(
+                part for part in Path(member.name).parts if part not in ("", ".")
+            )
+            if parts:
+                return parts[0]
+    raise ValueError(f"No project root found in {inner_tarball.name}")
 
 
 def extract_inner_archive(

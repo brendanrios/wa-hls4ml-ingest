@@ -24,6 +24,158 @@ class PragmaOptionTests(unittest.TestCase):
 
 
 class PragmaInjectionTests(unittest.TestCase):
+    def test_labelled_loop_pragmas_attach_to_named_llvm_block_nodes(self):
+        block_names = ["entry", "ReuseLoop", "for.cond", "MultLoop", "inner.cond"]
+        graph = {
+            "graph": {"function": [{"name": "kernel"}]},
+            "nodes": [
+                {
+                    "id": index,
+                    "type": 0,
+                    "text": "br" if index < len(block_names) - 1 else "ret",
+                    "function": 0,
+                    "block": 10 + index,
+                    "features": {"full_text": [f"instruction {index}"]},
+                }
+                for index in range(len(block_names))
+            ],
+            "links": [],
+        }
+        source = """\
+void kernel() {
+    #pragma HLS DATAFLOW
+ReuseLoop:
+    for (int i = 0; i < 4; ++i) {
+        #pragma HLS PIPELINE II=1
+    MultLoop:
+        for (int j = 0; j < 2; ++j) {
+            #pragma HLS UNROLL
+        }
+    }
+}
+"""
+        llvm = """\
+define void @kernel() {
+entry:
+  br label %ReuseLoop
+ReuseLoop:
+  br label %for.cond
+for.cond:
+  br label %MultLoop
+MultLoop:
+  br label %inner.cond
+inner.cond:
+  ret void
+}
+"""
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source_path = root / "source.cpp"
+            llvm_path = root / "kernel.ll"
+            graph_path = root / "graph.json"
+            dump_path = root / "pragmas.log"
+            source_path.write_text(source)
+            llvm_path.write_text(llvm)
+            graph_path.write_text(json.dumps(graph))
+            dump_path.write_text(
+                f"{source_path}:5:1: warning: HLS pragma dump "
+                "PragmaType=PIPELINE_XLX_SEP_ PragmaFunction=kernel_XLX_SEP_ "
+                "PragmaOptions=II=1 [-Wdump-hls-pragmas]\n"
+                f"{source_path}:8:1: warning: HLS pragma dump "
+                "PragmaType=UNROLL_XLX_SEP_ PragmaFunction=kernel_XLX_SEP_ "
+                "PragmaOptions= [-Wdump-hls-pragmas]\n"
+                f"{source_path}:2:1: warning: HLS pragma dump "
+                "PragmaType=DATAFLOW_XLX_SEP_ PragmaFunction=kernel_XLX_SEP_ "
+                "PragmaOptions= [-Wdump-hls-pragmas]\n"
+            )
+
+            stats = inject_vitis_pragmas(
+                graph_path,
+                dump_path,
+                llvm_path=llvm_path,
+            )
+            injected = json.loads(graph_path.read_text())
+
+            block_nodes = {
+                node["features"]["name"][0]: node
+                for node in injected["nodes"]
+                if node["type"] == 4
+            }
+            self.assertEqual(set(block_nodes), set(block_names))
+            self.assertEqual(stats["block_nodes_injected"], len(block_names))
+            self.assertEqual(stats["loop_scope_nodes"], 2)
+
+            pragmas = {
+                node["text"]: node
+                for node in injected["nodes"]
+                if node["type"] == 3
+            }
+            for directive, block_name in (
+                ("pragma.pipeline", "ReuseLoop"),
+                ("pragma.unroll", "MultLoop"),
+            ):
+                pragma = pragmas[directive]
+                targets = [
+                    link["target"]
+                    for link in injected["links"]
+                    if link["flow"] == 3 and link["source"] == pragma["id"]
+                ]
+                self.assertEqual(targets, [block_nodes[block_name]["id"]])
+                self.assertEqual(
+                    pragma["features"]["anchor_reason"],
+                    ["source_loop_label"],
+                )
+                self.assertEqual(
+                    pragma["features"]["attachment_confidence"],
+                    ["exact"],
+                )
+                self.assertEqual(
+                    pragma["features"]["attachment_schema_version"],
+                    ["3"],
+                )
+                self.assertEqual(
+                    pragma["features"]["source_loop_label"],
+                    [block_name],
+                )
+
+            dataflow = pragmas["pragma.dataflow"]
+            dataflow_targets = [
+                link["target"]
+                for link in injected["links"]
+                if link["flow"] == 3 and link["source"] == dataflow["id"]
+            ]
+            self.assertEqual(dataflow_targets, [block_nodes["entry"]["id"]])
+            self.assertEqual(
+                dataflow["features"]["anchor_reason"],
+                ["function_scope_entry_block"],
+            )
+
+            reuse = block_nodes["ReuseLoop"]
+            reuse_members = {
+                link["target"]
+                for link in injected["links"]
+                if link["flow"] == 4 and link["source"] == reuse["id"]
+            }
+            self.assertIn(1, reuse_members)
+            self.assertIn(block_nodes["for.cond"]["id"], reuse_members)
+
+            # Block and pragma enrichment remains idempotent.
+            inject_vitis_pragmas(
+                graph_path,
+                dump_path,
+                llvm_path=llvm_path,
+            )
+            reinjected = json.loads(graph_path.read_text())
+            self.assertEqual(
+                sum(node["type"] == 4 for node in reinjected["nodes"]),
+                len(block_names),
+            )
+            self.assertEqual(
+                sum(node["type"] == 3 for node in reinjected["nodes"]),
+                3,
+            )
+
     def test_dump_semantics_are_merged_with_carrier_anchors(self):
         graph = {
             "graph": {"function": [{"name": "kernel"}]},
@@ -68,13 +220,17 @@ class PragmaInjectionTests(unittest.TestCase):
             graph_path.write_text(json.dumps(graph))
             dump_path.write_text(dump)
 
-            stats = inject_vitis_pragmas(graph_path, dump_path)
+            expected_label = {"lut": 12.0, "ff": 34.0}
+            stats = inject_vitis_pragmas(
+                graph_path, dump_path, label=expected_label
+            )
             injected = json.loads(graph_path.read_text())
             pragma_nodes = [
                 node for node in injected["nodes"] if node["type"] == 3
             ]
 
             self.assertEqual(len(pragma_nodes), 1)
+            self.assertEqual(injected["labels"], expected_label)
             self.assertEqual(stats["carrier_pragmas_matched"], 1)
             self.assertEqual(stats["carrier_pragmas_injected"], 0)
             features = pragma_nodes[0]["features"]

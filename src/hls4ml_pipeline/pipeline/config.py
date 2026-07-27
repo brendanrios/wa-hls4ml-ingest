@@ -28,7 +28,7 @@ class Config:
     )
     num_workers: int = 8
     delete_tarballs_after_extract: bool = True
-    delete_source_after_compile: bool = False
+    delete_source_after_compile: bool = True
     delete_ll_after_graph: bool = False
 
     @property
@@ -50,6 +50,11 @@ class Config:
     @property
     def cache_dir(self) -> Path:
         return Path(self.data_dir) / "cache"
+
+    @property
+    def source_dir(self) -> Path:
+        """Compact, durable hls4ml project sources needed by later stages."""
+        return Path(self.data_dir) / "source"
 
     @property
     def tarballs_dir(self) -> Path:
@@ -77,6 +82,12 @@ class Config:
     def extract_path_for(self, type_: str, n: int) -> Path:
         return self.extracted_dir / type_ / f"archive_{n}"
 
+    def source_archive_dir_for(self, type_: str, n: int) -> Path:
+        return self.source_dir / type_ / f"archive_{n}"
+
+    def source_path_for(self, type_: str, n: int, project_name: str) -> Path:
+        return self.source_archive_dir_for(type_, n) / project_name
+
     def archive_url(self, type_: str, n: int) -> str:
         return f"{self.hf_base_url}/{type_}/{type_}_archive_{n}.tar.gz"
 
@@ -90,5 +101,12 @@ class Config:
         return cls(**{key: value for key, value in data.items() if key in known})
 
     def ensure_dirs(self) -> None:
-        for path in (self.graphs_dir, self.ll_dir, self.tarballs_dir, self.extracted_dir, self.manifests_dir):
+        for path in (
+            self.graphs_dir,
+            self.ll_dir,
+            self.source_dir,
+            self.tarballs_dir,
+            self.extracted_dir,
+            self.manifests_dir,
+        ):
             path.mkdir(parents=True, exist_ok=True)

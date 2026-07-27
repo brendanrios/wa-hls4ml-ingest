@@ -5,8 +5,10 @@ Frees disk space by deleting local files for specified archives.
 Registry records are NEVER deleted — only marked DELETED.
 This ensures we never accidentally re-download something we've purged.
 
+Compact sources under data/source are deliberately retained by every level.
+
 Purge levels (from cheapest to most aggressive):
-  "cache"   — delete tarballs + extracted C++ source only (graphs preserved)
+  "cache"   — delete tarballs + full extracted source only (graphs preserved)
   "ll"      — additionally delete .ll LLVM IR files (graphs preserved)
   "graphs"  — delete everything including final graph .json files
               (marks projects as PENDING so they can be re-processed)
@@ -109,8 +111,8 @@ def purge_archive(
 
 def purge_cache_dir(cfg: Config):
     """
-    Nuke the entire cache/ directory (tarballs + extracted source).
-    Graph files are not touched.
+    Nuke the entire cache/ directory (tarballs + full extracted source).
+    Compact sources and graph files are not touched.
     """
     cache = cfg.cache_dir
     if cache.exists():

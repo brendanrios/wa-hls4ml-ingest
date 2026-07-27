@@ -26,6 +26,19 @@ _STATIC_INITIALIZER = re.compile(
 )
 
 
+def _failure_detail(output: str, limit: int = 1500) -> str:
+    """Prefer actual compiler errors over trailing pragma-dump warnings."""
+
+    lines = output.strip().splitlines()
+    error_lines = [
+        line.strip()
+        for line in lines
+        if re.search(r"\b(?:fatal )?error:", line, flags=re.IGNORECASE)
+    ]
+    detail = " | ".join(error_lines) if error_lines else " ".join(lines)
+    return " ".join(detail.split())[-limit:]
+
+
 def _run(
     cmd: list[str], *, stage: str, cwd: Path, env: dict[str, str], timeout: int,
 ) -> subprocess.CompletedProcess[str]:
@@ -33,7 +46,7 @@ def _run(
         cmd, cwd=str(cwd), env=env, capture_output=True, text=True, timeout=timeout
     )
     if result.returncode:
-        detail = " ".join((result.stderr or result.stdout).strip().split())[-1000:]
+        detail = _failure_detail(result.stderr or result.stdout)
         raise RuntimeError(f"{stage} failed (exit {result.returncode}): {detail}")
     return result
 

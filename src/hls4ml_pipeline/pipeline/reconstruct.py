@@ -17,6 +17,7 @@ Layout we walk (matches ``Config`` paths):
     <data_dir>/
       graphs/<type>/archive_<n>/<project_name>.json     final graph (+ labels)
       ll/<type>/archive_<n>/<project_name>.ll          emitted LLVM IR
+      source/<type>/archive_<n>/<project_name>/         compact durable source
       cache/extracted/<type>/archive_<n>/<project_name>.tar.gz  inner tarballs
       cache/extracted/<type>/archive_<n>/projects/<kernel_name>/  extracted src
       cache/tarballs/<type>/archive_<n>.tar.gz          outer tarball
@@ -111,6 +112,9 @@ def reconstruct_registry(
         probe_tarballs=probe_tarballs,
         verbose=verbose,
     )
+    # Compact sources are canonical and intentionally override matching
+    # disposable extraction paths when both still exist.
+    _scan_sources(cfg, archives, projects, now, verbose=verbose)
     _scan_tarballs(cfg, archives, projects, now, verbose=verbose)
     _promote_archive_statuses(archives, projects)
 
@@ -245,6 +249,41 @@ def _scan_ll(
 
 
 # ---------------------------------------------------------------------------
+# Pass 4: compact retained project sources
+# ---------------------------------------------------------------------------
+
+def _scan_sources(
+    cfg: Config,
+    archives: dict,
+    projects: dict,
+    now: float,
+    verbose: bool,
+) -> None:
+    source_dir = cfg.source_dir
+    if not source_dir.exists():
+        return
+
+    count = 0
+    for type_dir in _sorted_subdirs(source_dir):
+        type_ = type_dir.name
+        if type_ not in KERNEL_TYPES:
+            continue
+        for arch_dir, n in _archive_subdirs(type_dir):
+            _ensure_archive(archives, type_, n, now)
+            for project_dir in _sorted_subdirs(arch_dir):
+                if not (project_dir / "firmware").is_dir():
+                    continue
+                if not (project_dir / "hls4ml_config.yml").is_file():
+                    continue
+                p = _ensure_project(projects, type_, n, project_dir.name, now)
+                p["project_dir"] = str(project_dir)
+                count += 1
+
+    if verbose and count:
+        print(f"[4/5] scanned {count} compact source projects.")
+
+
+# ---------------------------------------------------------------------------
 # Pass 3: extracted outer archives (inner tarballs + project dirs)
 # ---------------------------------------------------------------------------
 
@@ -261,7 +300,7 @@ def _scan_extracted(
         return
 
     if verbose:
-        print(f"[3/4] scanning {extracted_dir} "
+        print(f"[3/5] scanning {extracted_dir} "
               f"(probe_tarballs={probe_tarballs}) ...")
 
     for type_dir in _sorted_subdirs(extracted_dir):
@@ -301,7 +340,7 @@ def _scan_extracted(
 
 
 # ---------------------------------------------------------------------------
-# Pass 3: outer tarballs (only matters if not yet extracted)
+# Pass 5: outer tarballs (only matters if not yet extracted)
 # ---------------------------------------------------------------------------
 
 def _scan_tarballs(
@@ -316,7 +355,7 @@ def _scan_tarballs(
         return
 
     if verbose:
-        print(f"[4/4] scanning {tarballs_dir} ...")
+        print(f"[5/5] scanning {tarballs_dir} ...")
 
     for type_dir in _sorted_subdirs(tarballs_dir):
         type_ = type_dir.name

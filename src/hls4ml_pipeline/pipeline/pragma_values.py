@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
@@ -83,6 +84,7 @@ def _template_parameter_names(parameters: str) -> tuple[str, ...]:
     return tuple(names)
 
 
+@lru_cache(maxsize=None)
 def source_function(
     path: str | Path,
     line: int,

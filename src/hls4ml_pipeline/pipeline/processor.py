@@ -1,21 +1,19 @@
-"""
-processor.py
-------------
-Orchestrates the full pipeline for one archive:
-  download → extract outer → for each inner project:
-      extract inner → compile → graph → attach label → mark READY
+"""Archive-level orchestration for the HLS project processing pipeline.
 
-Designed to be called by the CLI. All side effects go through
-Registry so state is always recoverable.
+The parent process owns downloads, source retention, progress reporting, and the
+production registry. CPU-heavy per-project compilation and graph construction
+run in isolated worker processes with private registries. Projects are submitted
+as soon as their source is ready so preparation and processing can overlap.
 """
 
+import multiprocessing
 import shutil
 import sys
+import tempfile
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, as_completed, wait
 from pathlib import Path
-from threading import Lock
 from typing import Optional
 
 from .config import Config
@@ -24,6 +22,7 @@ from .downloader import (
     extract_outer_archive,
     list_inner_archives,
     extract_inner_archive,
+    extract_inner_source,
 )
 from .compiler import compile_project_to_ll
 from .grapher import graph_project
@@ -33,38 +32,33 @@ from .registry import Registry
 
 
 class _ArchiveProgress:
-    """Thread-safe archive-level progress summary for parallel workers."""
+    """Parent-owned archive-level progress summary."""
 
     def __init__(self, total: int) -> None:
         self.total = total
         self.stages: Counter[str] = Counter()
         self.finished: Counter[str] = Counter()
         self.started_at = time.perf_counter()
-        self.lock = Lock()
         self.live = sys.stdout.isatty()
 
     def mark(self, stage: str) -> None:
-        with self.lock:
-            self.stages[stage] += 1
-            self._render()
+        self.stages[stage] += 1
+        self._render()
 
     def finish(self, outcome: str) -> None:
-        with self.lock:
-            self.finished[outcome] += 1
-            self._render()
+        self.finished[outcome] += 1
+        self._render()
 
     def log(self, message: str) -> None:
-        with self.lock:
-            if self.live:
-                sys.stdout.write("\r\033[2K")
-            print(f"    {message}")
-            self._render()
+        if self.live:
+            sys.stdout.write("\r\033[2K")
+        print(f"    {message}")
+        self._render()
 
     def close(self) -> None:
-        with self.lock:
-            if self.live:
-                sys.stdout.write("\n")
-                sys.stdout.flush()
+        if self.live:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
 
     def _render(self) -> None:
         done = sum(self.finished.values())
@@ -117,22 +111,31 @@ def process_archive(
 
     extract_dir = cfg.extract_path_for(type_, n)
     if start_stage == "source":
-        try:
-            download_archive(type_, n, cfg, registry, force=force.download)
-        except Exception as e:
-            print(f"  [ERROR] Download failed: {e}")
-            return {"total": 0, "ready": 0, "failed": 1, "skipped": 0}
+        project_refs = _retained_source_work_items(type_, n, cfg)
+        inner_archives = list_inner_archives(extract_dir)
+        reuse_retained = project_refs and not inner_archives and not (
+            force.download or force.extract_inner
+        )
 
-        try:
-            extract_dir = extract_outer_archive(
-                type_, n, cfg, registry, force=force.download
-            )
-        except Exception as e:
-            print(f"  [ERROR] Extraction failed: {e}")
-            return {"total": 0, "ready": 0, "failed": 1, "skipped": 0}
+        if reuse_retained:
+            print(f"  Reusing {len(project_refs)} retained source project(s)")
+        else:
+            try:
+                download_archive(type_, n, cfg, registry, force=force.download)
+            except Exception as e:
+                print(f"  [ERROR] Download failed: {e}")
+                return {"total": 0, "ready": 0, "failed": 1, "skipped": 0}
 
-        project_refs = list_inner_archives(extract_dir)
-        print(f"  Found {len(project_refs)} projects in archive")
+            try:
+                extract_dir = extract_outer_archive(
+                    type_, n, cfg, registry, force=force.download
+                )
+            except Exception as e:
+                print(f"  [ERROR] Extraction failed: {e}")
+                return {"total": 0, "ready": 0, "failed": 1, "skipped": 0}
+
+            project_refs = list_inner_archives(extract_dir)
+            print(f"  Found {len(project_refs)} projects in archive")
     elif start_stage == "graph":
         project_refs = _existing_ir_work_items(type_, n, cfg)
         print(f"  Regraphing {len(project_refs)} project(s) from retained LLVM")
@@ -152,7 +155,7 @@ def process_archive(
         return {"total": 0, "ready": 0, "failed": 1, "skipped": 0}
 
     output_dir = cfg.graphs_path_for(type_, n)
-    results = _process_projects_parallel(
+    results = _process_projects(
         type_=type_,
         n=n,
         project_refs=project_refs,
@@ -170,8 +173,12 @@ def process_archive(
 
     # --- Cleanup intermediate files if configured ---
     if start_stage == "source" and cfg.delete_source_after_compile:
-        _rmdir_safe(extract_dir)
-        print(f"  [purge] deleted extracted source dir")
+        if _all_project_sources_retained(type_, n, project_refs, cfg, registry):
+            _rmdir_safe(extract_dir)
+            registry.update_archive(type_, n, extract_dir=None)
+            print("  [purge] deleted full extracted projects; compact sources retained")
+        else:
+            print("  [WARN] kept extracted source because compact retention is incomplete")
 
     print(f"\n  Summary: {results}")
     return results
@@ -181,7 +188,91 @@ def process_archive(
 # Parallel project processing
 # ---------------------------------------------------------------------------
 
-def _process_projects_parallel(
+def _process_project_artifacts(task: dict) -> dict:
+    """Run heavy project stages in an isolated process.
+
+    The worker uses a private registry because the JSON-backed production
+    registry is not process-safe. Every artifact path is project-specific; the
+    parent applies the returned final state to the real registry.
+    """
+
+    started_at = time.perf_counter()
+    type_ = task["type"]
+    n = task["n"]
+    project_name = task["project_name"]
+    cfg: Config = task["cfg"]
+    force: ForceOptions = task["force"]
+    label = task["label"]
+    project_dir = Path(task["project_dir"])
+
+    with tempfile.TemporaryDirectory(prefix="hls4ml-worker-registry-") as temp:
+        local_registry = Registry(Path(temp) / "registry.json")
+        local_registry.register_archive(type_, n)
+        local_registry.register_project(type_, n, project_name)
+        local_registry.update_project(
+            type_,
+            n,
+            project_name,
+            project_dir=str(project_dir),
+            kernel_name=task.get("kernel_name"),
+            label=label,
+        )
+
+        if task["start_stage"] == "graph":
+            ll_path = Path(task["ll_path"])
+            local_registry.update_project(
+                type_, n, project_name, status="COMPILED", ll_path=str(ll_path)
+            )
+        else:
+            ll_path = _resolve_ll_path(
+                type_=type_,
+                n=n,
+                project_name=project_name,
+                project_dir=project_dir,
+                cfg=cfg,
+                registry=local_registry,
+                force=force,
+            )
+
+        existing_graph = (
+            Path(task["existing_graph"])
+            if task.get("existing_graph")
+            else None
+        )
+        if force.any or existing_graph is None or not existing_graph.is_file():
+            graph_path = graph_project(
+                type_,
+                n,
+                project_name,
+                ll_path,
+                Path(task["output_dir"]),
+                cfg,
+                local_registry,
+                force=force.any,
+                label=label,
+            )
+            label_embedded = label is not None
+        else:
+            graph_path = existing_graph
+            label_embedded = False
+
+        if label and not label_embedded:
+            attach_label_to_graph(graph_path, label)
+
+        if cfg.delete_ll_after_graph and ll_path.exists():
+            ll_path.unlink()
+
+        return {
+            "project_name": project_name,
+            "ll_path": str(ll_path),
+            "graph_path": str(graph_path),
+            "status": "READY" if label else "UNLABELED",
+            "label": label,
+            "elapsed_seconds": time.perf_counter() - started_at,
+        }
+
+
+def _process_projects(
     type_: str,
     n: int,
     project_refs: list[Path],
@@ -193,134 +284,220 @@ def _process_projects_parallel(
     label_store: Optional[LabelStore],
     force: ForceOptions,
 ) -> dict:
+    """Retain sources in the parent and stream eligible work to worker processes."""
+
+    if cfg.num_workers < 1:
+        raise ValueError("num_workers must be at least 1")
+
     summary = {"total": len(project_refs), "ready": 0, "failed": 0, "skipped": 0}
     progress = _ArchiveProgress(summary["total"])
     progress._render()
 
-    def process_one(project_ref: Path) -> str:
-        """Returns 'ready', 'failed', or 'skipped'."""
-        project_name = _project_name_from_ref(project_ref)
+    def record_result(
+        task: dict,
+        result: dict | None,
+        exc: Exception | None,
+    ) -> None:
+        project_name = task["project_name"]
         project_id = project_name[:8]
-        started_at = time.perf_counter()
-        rec = registry.get_project(type_, n, project_name)
-
-        if not _should_process_project(rec, force, label_store):
-            progress.log(f"{project_id} | skipped | already complete")
-            return "skipped"
-
-        try:
-            if rec is None:
-                registry.register_project(type_, n, project_name)
-                rec = registry.get_project(type_, n, project_name)
-            
-            if label_store:
-                label = label_store.get(project_name)
-                if not label or label.get("lut") in (None, ""):
-                    progress.log(f"{project_id} | skipped | no synthesis label")
-                    registry.update_project(type_, n, project_name, status="INVALID")
-                    return "skipped"
-
-            if start_stage == "label":
-                outcome = _relabel_only(
-                    type_, n, project_name, rec, label_store, registry, cfg=cfg
-                )
-                progress.mark("label")
-                progress.log(f"{project_id} | {outcome} | {time.perf_counter() - started_at:.1f}s")
-                return outcome
-
-            if start_stage == "graph":
-                ll_path = project_ref.resolve()
-                if not ll_path.is_file():
-                    raise FileNotFoundError(f"LLVM IR not found: {ll_path}")
-                dump_path = cfg.pragma_dump_path_for(type_, n, project_name).resolve()
-                if not dump_path.is_file():
-                    raise FileNotFoundError(
-                        f"Vitis pragma dump not found for retained IR: {dump_path}"
-                    )
-                registry.update_project(
-                    type_, n, project_name, ll_path=str(ll_path)
-                )
-            else:
-                project_dir = _resolve_project_dir(
-                    rec=rec,
-                    inner_tarball=project_ref,
-                    extract_dir=extract_dir,
-                    force=force,
-                )
-
-                kernel_name = project_dir.resolve().name
-                registry.update_project(
-                    type_, n, project_name, kernel_name=kernel_name
-                )
-
-                ll_path = _resolve_ll_path(
-                    type_=type_,
-                    n=n,
-                    project_name=project_name,
-                    project_dir=project_dir,
-                    cfg=cfg,
-                    registry=registry,
-                    force=force,
-                )
-            progress.mark("ir")
-
-            graph_path = _resolve_graph_path(
-                type_=type_,
-                n=n,
-                project_name=project_name,
-                ll_path=ll_path,
-                output_dir=output_dir,
-                rec=rec,
-                cfg=cfg,
-                registry=registry,
-                force=force,
-            )
-            progress.mark("graph")
-            progress.mark("pragmas")
-
-            if label_store:
-                label = label_store.get(project_name)
-            else:
-                label = rec.get("label") if rec else None
-            if label:
-                # Reattach either the explicitly supplied authoritative label
-                # or the retained registry label after recreating graph JSON.
-                attach_label_to_graph(graph_path, label)
-                progress.mark("label")
-                registry.update_project(
-                    type_, n, project_name,
-                    status="READY",
-                    label=label,
-                )
-            else:
-                registry.update_project(type_, n, project_name, status="UNLABELED")
-
-            if cfg.delete_ll_after_graph and ll_path.exists():
-                ll_path.unlink()
-
-            progress.mark("ready")
-            progress.log(f"{project_id} | ready | {time.perf_counter() - started_at:.1f}s")
-            return "ready"
-
-        except Exception as exc:
+        if exc is not None:
             error = " ".join(str(exc).split())
             registry.update_project(
-                type_, n, project_name,
-                status="FAILED",
-                error=error[-1000:],
+                type_, n, project_name, status="FAILED", error=error[-1000:]
             )
             progress.log(f"{project_id} | failed | {error[:500]}")
-            return "failed"
+            summary["failed"] += 1
+            progress.finish("failed")
+            return
 
-    workers = min(cfg.num_workers, len(project_refs))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(process_one, ref): ref for ref in project_refs}
-        for future in as_completed(futures):
+        registry.update_project(
+            type_,
+            n,
+            project_name,
+            status=result["status"],
+            ll_path=result["ll_path"],
+            graph_path=result["graph_path"],
+            label=result["label"],
+            error=None,
+        )
+        for stage in ("ir", "graph", "pragmas"):
+            progress.mark(stage)
+        if result["label"]:
+            progress.mark("label")
+        progress.mark("ready")
+        progress.log(
+            f"{project_id} | ready | {result['elapsed_seconds']:.1f}s"
+        )
+        summary["ready"] += 1
+        progress.finish("ready")
+
+    worker_limit = min(cfg.num_workers, len(project_refs))
+    pool: Optional[ProcessPoolExecutor] = None
+    futures = {}
+
+    def finish_future(future) -> None:
+        task = futures.pop(future)
+        try:
             result = future.result()
-            summary[result] += 1
-            progress.finish(result)
-    progress.close()
+        except Exception as exc:
+            record_result(task, None, exc)
+        else:
+            record_result(task, result, None)
 
+    try:
+        for project_ref in project_refs:
+            project_name = _project_name_from_ref(project_ref)
+            project_id = project_name[:8]
+            rec = registry.get_project(type_, n, project_name)
+            label = (
+                label_store.get(project_name)
+                if label_store is not None
+                else rec.get("label") if rec else None
+            )
+            label_is_missing = label_store is not None and (
+                not label or label.get("lut") in (None, "")
+            )
+
+            try:
+                if rec is None:
+                    registry.register_project(type_, n, project_name)
+                    rec = registry.get_project(type_, n, project_name)
+
+                project_dir: Optional[Path] = None
+                kernel_name = rec.get("kernel_name") if rec else None
+                if start_stage == "source":
+                    # Label eligibility is already known, but every compact source
+                    # is retained so the local archive remains complete.
+                    if cfg.delete_source_after_compile and project_ref.is_file():
+                        project_dir, archive_kernel = extract_inner_source(
+                            project_ref,
+                            cfg.source_path_for(type_, n, project_name),
+                            force=force.extract_inner,
+                        )
+                        kernel_name = kernel_name or archive_kernel
+                    else:
+                        project_dir = _resolve_project_dir(
+                            rec=rec,
+                            inner_tarball=project_ref,
+                            extract_dir=extract_dir,
+                            force=force,
+                        )
+                        kernel_name = kernel_name or project_dir.resolve().name
+                    if (
+                        cfg.delete_source_after_compile
+                        and project_dir
+                        != cfg.source_path_for(type_, n, project_name).resolve()
+                    ):
+                        project_dir = _retain_project_source(
+                            type_, n, project_name, project_dir, cfg
+                        )
+                    project_dir = project_dir.resolve()
+                    registry.update_project(
+                        type_,
+                        n,
+                        project_name,
+                        kernel_name=kernel_name,
+                        project_dir=str(project_dir),
+                    )
+                elif rec and rec.get("project_dir"):
+                    project_dir = Path(rec["project_dir"]).resolve()
+
+                if label_is_missing:
+                    registry.update_project(
+                        type_, n, project_name, status="INVALID"
+                    )
+                    progress.log(f"{project_id} | skipped | no synthesis label")
+                    summary["skipped"] += 1
+                    progress.finish("skipped")
+                    continue
+
+                if not _should_process_project(rec, force):
+                    progress.log(f"{project_id} | skipped | already complete")
+                    summary["skipped"] += 1
+                    progress.finish("skipped")
+                    continue
+
+                if start_stage == "label":
+                    outcome = _relabel_only(
+                        type_, n, project_name, rec, label_store, registry, cfg=cfg
+                    )
+                    progress.mark("label")
+                    progress.log(f"{project_id} | {outcome}")
+                    summary[outcome] += 1
+                    progress.finish(outcome)
+                    continue
+
+                if project_dir is None:
+                    raise FileNotFoundError(
+                        f"Retained project source not found for {project_name}"
+                    )
+
+                if start_stage == "graph":
+                    ll_path = project_ref.resolve()
+                    dump_path = cfg.pragma_dump_path_for(
+                        type_, n, project_name
+                    ).resolve()
+                    if not ll_path.is_file() or not dump_path.is_file():
+                        raise FileNotFoundError(
+                            f"Retained LLVM or pragma dump missing for {project_name}"
+                        )
+                else:
+                    ll_path = cfg.ll_path_for(type_, n, project_name).resolve()
+
+                existing = _existing_graph_path(
+                    rec, project_name, graphs_dir=output_dir
+                )
+                task = {
+                    "type": type_,
+                    "n": n,
+                    "project_name": project_name,
+                    "project_dir": str(project_dir),
+                    "kernel_name": kernel_name,
+                    "ll_path": str(ll_path),
+                    "existing_graph": str(existing) if existing else None,
+                    "output_dir": str(output_dir.resolve()),
+                    "start_stage": start_stage,
+                    "label": label,
+                    "cfg": cfg,
+                    "force": force,
+                }
+
+                if worker_limit == 1:
+                    result = _process_project_artifacts(task)
+                    record_result(task, result, None)
+                    continue
+
+                if pool is None:
+                    context = multiprocessing.get_context("fork")
+                    pool = ProcessPoolExecutor(
+                        max_workers=worker_limit,
+                        mp_context=context,
+                    )
+                futures[pool.submit(_process_project_artifacts, task)] = task
+
+                # Bound retained-but-unfinished work to one project per worker.
+                # This overlaps preparation with processing without building a
+                # large disk-heavy queue.
+                if len(futures) >= worker_limit:
+                    done, _ = wait(futures, return_when=FIRST_COMPLETED)
+                    for future in done:
+                        finish_future(future)
+            except Exception as exc:
+                error = " ".join(str(exc).split())
+                registry.update_project(
+                    type_, n, project_name, status="FAILED", error=error[-1000:]
+                )
+                progress.log(f"{project_id} | failed | {error[:500]}")
+                summary["failed"] += 1
+                progress.finish("failed")
+
+        for future in as_completed(tuple(futures)):
+            finish_future(future)
+    finally:
+        if pool is not None:
+            pool.shutdown()
+
+    progress.close()
     return summary
 
 
@@ -329,7 +506,11 @@ def _process_projects_parallel(
 # ---------------------------------------------------------------------------
 
 def _project_name_from_ref(ref: Path) -> str:
-    return ref.name.removesuffix(".tar.gz") if ref.name.endswith(".tar.gz") else ref.stem
+    if ref.is_dir():
+        return ref.name
+    if ref.name.endswith(".tar.gz"):
+        return ref.name.removesuffix(".tar.gz")
+    return ref.stem
 
 
 def _existing_ir_work_items(
@@ -357,20 +538,28 @@ def _existing_ir_work_items(
     return items
 
 
+def _retained_source_work_items(
+    type_: str,
+    n: int,
+    cfg: Config,
+) -> list[Path]:
+    """Canonical compact source roots for compilation-stage retries."""
+
+    archive_dir = cfg.source_archive_dir_for(type_, n)
+    if not archive_dir.is_dir():
+        return []
+    return sorted(path for path in archive_dir.iterdir() if path.is_dir())
+
+
 def _should_process_project(
     rec: Optional[dict],
     force: ForceOptions,
-    label_store: Optional[LabelStore],
 ) -> bool:
     if force.any_project or force.label or force.download:
         return True
     if rec is None:
         return True
-    if rec["status"] != "READY":
-        return True
-    if label_store and rec["status"] == "UNLABELED":
-        return True
-    return False
+    return rec["status"] != "READY"
 
 
 def _relabel_only(
@@ -415,6 +604,9 @@ def _resolve_project_dir(
     extract_dir: Path,
     force: ForceOptions,
 ) -> Path:
+    if inner_tarball.is_dir():
+        return inner_tarball
+
     projects_dir = extract_dir / "projects"
 
     if force.extract_inner:
@@ -434,6 +626,75 @@ def _resolve_project_dir(
         dest_dir=projects_dir,
         force=False,
     )
+
+
+def _retain_project_source(
+    type_: str,
+    n: int,
+    project_name: str,
+    project_dir: Path,
+    cfg: Config,
+) -> Path:
+    """Persist the minimal source tree required to compile and enrich graphs."""
+
+    project_dir = project_dir.resolve()
+    destination = cfg.source_path_for(type_, n, project_name).resolve()
+    if project_dir == destination:
+        _validate_retained_source(destination)
+        return destination
+
+    _validate_retained_source(project_dir)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(
+        tempfile.mkdtemp(prefix=f".{project_name}.", dir=destination.parent)
+    )
+    try:
+        shutil.copytree(
+            project_dir / "firmware",
+            staging / "firmware",
+            symlinks=True,
+        )
+        shutil.copy2(
+            project_dir / "hls4ml_config.yml",
+            staging / "hls4ml_config.yml",
+        )
+        _validate_retained_source(staging)
+        if destination.exists():
+            shutil.rmtree(destination)
+        staging.replace(destination)
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return destination
+
+
+def _validate_retained_source(project_dir: Path) -> None:
+    firmware = project_dir / "firmware"
+    config = project_dir / "hls4ml_config.yml"
+    if not firmware.is_dir():
+        raise FileNotFoundError(f"Firmware directory not found: {firmware}")
+    if not config.is_file():
+        raise FileNotFoundError(f"hls4ml config not found: {config}")
+
+
+def _all_project_sources_retained(
+    type_: str,
+    n: int,
+    project_refs: list[Path],
+    cfg: Config,
+    registry: Registry,
+) -> bool:
+    for ref in project_refs:
+        project_name = _project_name_from_ref(ref)
+        expected = cfg.source_path_for(type_, n, project_name).resolve()
+        rec = registry.get_project(type_, n, project_name)
+        if rec is None or rec.get("project_dir") != str(expected):
+            return False
+        try:
+            _validate_retained_source(expected)
+        except FileNotFoundError:
+            return False
+    return bool(project_refs)
 
 
 def _resolve_ll_path(
@@ -456,31 +717,6 @@ def _resolve_ll_path(
 
     return compile_project_to_ll(
         type_, n, project_name, project_dir, cfg, registry, force=False
-    )
-
-
-def _resolve_graph_path(
-    type_: str,
-    n: int,
-    project_name: str,
-    ll_path: Path,
-    output_dir: Path,
-    rec: Optional[dict],
-    cfg: Config,
-    registry: Registry,
-    force: ForceOptions,
-) -> Path:
-    if force.any:
-        return graph_project(
-            type_, n, project_name, ll_path, output_dir, cfg, registry, force=True
-        )
-
-    existing = _existing_graph_path(rec, project_name, graphs_dir=output_dir)
-    if existing is not None:
-        return existing
-
-    return graph_project(
-        type_, n, project_name, ll_path, output_dir, cfg, registry, force=False
     )
 
 

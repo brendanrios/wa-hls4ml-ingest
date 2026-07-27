@@ -165,9 +165,16 @@ compatible directive, exact target identity, and function or global-owner
 evidence. `STREAM` and `reqd_pipe_depth` are the one explicit directive alias.
 
 Without a carrier, a variable pragma attaches to all graph occurrences of the
-exact local or LLVM-global object. A target-free function/loop pragma attaches
-to each exact concrete function entry as a labeled coarse scope marker.
-Unresolved target-bearing records do not fall back to an unrelated entry.
+exact local or LLVM-global object. For a target-free pragma inside a labelled
+source loop, the injector matches that label to the same-named basic block in
+each exact LLVM function specialization. It adds explicit basic-block nodes,
+block CFG edges, and bidirectional block/instruction membership, then attaches
+the pragma to the matched block. Target-free directives without exact
+loop-label evidence attach to the function's LLVM entry block as a clearly
+marked coarse scope.
+Unresolved target-bearing records do not fall back to an unrelated entry. See
+[`LOOP_PRAGMA_SCOPE_DIAGNOSIS.md`](LOOP_PRAGMA_SCOPE_DIAGNOSIS.md) for the
+source-to-LLVM-to-graph trace and motivation.
 
 A dump record with no usable function or target anchor is not made into a
 model node. It is preserved in
@@ -208,6 +215,11 @@ Each injected pragma is:
 - connected from the pragma node to its anchors using `flow: 3`;
 - annotated with normalized arguments, raw options, source provenance,
   carrier operands, and the reason for its chosen anchor.
+
+Each mapped LLVM basic block is a `type: 4` node with its exact name in
+`features.name`. `flow: 4` represents block CFG and block/instruction
+membership. The retained LLVM is parsed once, and a function is enriched only
+when its LLVM block count exactly matches the ProGraML block order.
 
 Top-level `pragma_injection` metadata records schema version 2, the number of
 dump records, and all unmatched records. The complete field contract is in
