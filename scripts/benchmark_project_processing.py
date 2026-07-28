@@ -46,6 +46,7 @@ DETAIL_STAGES = (
     "graph_json_load",
     "pragma_remove_previous",
     "pragma_demangle_functions",
+    "pragma_index_objects",
     "pragma_index_globals",
     "pragma_scan_source_loop_labels",
     "block_parse_llvm",
@@ -60,30 +61,6 @@ DETAIL_STAGES = (
     "label_attachment_total",
     "pragma_injection_unattributed",
 )
-
-
-class _TimedJson:
-    """Proxy used to time only pragmas.py's large graph load and dump."""
-
-    def __init__(self, timings: dict[str, float]) -> None:
-        self.timings = timings
-
-    def load(self, *args, **kwargs):
-        started = time.perf_counter()
-        try:
-            return json.load(*args, **kwargs)
-        finally:
-            self.timings["graph_json_load"] = time.perf_counter() - started
-
-    def dump(self, *args, **kwargs):
-        started = time.perf_counter()
-        try:
-            return json.dump(*args, **kwargs)
-        finally:
-            self.timings["graph_json_dump"] = time.perf_counter() - started
-
-    def __getattr__(self, name: str):
-        return getattr(json, name)
 
 
 def _timed(
@@ -257,14 +234,17 @@ def _eligible_project_labels(
 def _instrument(
     timings: dict[str, float],
     calls: dict[str, int],
-) -> tuple[list[tuple[object, str, object]], object, object]:
+) -> tuple[list[tuple[object, str, object]], object]:
     replacements: list[tuple[object, str, object]] = []
     targets = (
         (compiler, "_collapse_static_initializers", "compile_collapse_initializers"),
         (compiler, "_strip_nonsemantic_metadata", "compile_strip_metadata"),
         (pragmas, "read_vitis_pragma_dump", "pragma_read_dump"),
+        (pragmas, "_load_graph_json", "graph_json_load"),
+        (pragmas, "_dump_graph_json", "graph_json_dump"),
         (pragmas, "_remove_previous_injection", "pragma_remove_previous"),
         (pragmas, "_function_demangled", "pragma_demangle_functions"),
+        (pragmas, "_object_index", "pragma_index_objects"),
         (pragmas, "_global_symbols", "pragma_index_globals"),
         (pragmas, "_source_loop_labels", "pragma_scan_source_loop_labels"),
         (pragmas, "_llvm_blocks", "block_parse_llvm"),
@@ -298,18 +278,14 @@ def _instrument(
             timings[key] = timings.get(key, 0.0) + time.perf_counter() - started
 
     compiler._run = timed_compiler_run
-    original_json = pragmas.json
-    pragmas.json = _TimedJson(timings)
-    return replacements, original_run, original_json
+    return replacements, original_run
 
 
 def _restore_instrumentation(
     replacements: list[tuple[object, str, object]],
     original_run,
-    original_json,
 ) -> None:
     compiler._run = original_run
-    pragmas.json = original_json
     for module, name, original in replacements:
         setattr(module, name, original)
 
@@ -322,6 +298,7 @@ def _injection_unattributed(timings: dict[str, float]) -> float:
         "graph_json_load",
         "pragma_remove_previous",
         "pragma_demangle_functions",
+        "pragma_index_objects",
         "pragma_index_globals",
         "pragma_scan_source_loop_labels",
         "block_add_nodes_edges",
@@ -350,7 +327,7 @@ def benchmark_project(
 ) -> dict:
     timings: dict[str, float] = {}
     calls: dict[str, int] = {}
-    replacements, original_run, original_json = _instrument(timings, calls)
+    replacements, original_run = _instrument(timings, calls)
 
     try:
         with tempfile.TemporaryDirectory(prefix="hls4ml-pipeline-benchmark-") as temp:
@@ -392,7 +369,7 @@ def benchmark_project(
 
             started = time.perf_counter()
             llvm_graph = subprocess.run(
-                [cfg.programl_binary, str(ll_path)],
+                [cfg.programl_binary, "--stdout_fmt=pb", str(ll_path)],
                 capture_output=True,
                 timeout=300,
                 check=True,
@@ -401,7 +378,7 @@ def benchmark_project(
 
             started = time.perf_counter()
             json_graph = subprocess.run(
-                [cfg.programl_to_json_binary],
+                [cfg.programl_to_json_binary, "--stdin_fmt=pb"],
                 input=llvm_graph.stdout,
                 capture_output=True,
                 timeout=300,
@@ -447,7 +424,7 @@ def benchmark_project(
                 "calls": calls,
             }
     finally:
-        _restore_instrumentation(replacements, original_run, original_json)
+        _restore_instrumentation(replacements, original_run)
 
 
 def _mean(results: list[dict], stage: str) -> float:
