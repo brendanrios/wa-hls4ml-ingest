@@ -24,6 +24,11 @@ import shlex
 import shutil
 import subprocess
 
+try:
+    import orjson
+except ImportError:  # Keep the pipeline usable in minimal environments.
+    orjson = None
+
 # ProGraML graph contract. Graph production owns these values; ll-hls4ml
 # mirrors them when tensorizing the resulting JSON.
 NODE_INSTRUCTION = 0
@@ -538,6 +543,36 @@ class GlobalSymbol:
     owner_function: str
 
 
+@dataclass
+class ObjectIndex:
+    local: dict[tuple[int, str], list[dict]]
+    global_: dict[str, list[dict]]
+    global_names: set[str]
+
+
+def _object_index(nodes: list[dict]) -> ObjectIndex:
+    """Index every exact local/global graph occurrence in one graph pass."""
+
+    local: dict[tuple[int, str], list[dict]] = defaultdict(list)
+    global_: dict[str, list[dict]] = defaultdict(list)
+    global_names: set[str] = set()
+    for node in nodes:
+        text = _full_text(node)
+        node_type = int(node.get("type", -1))
+        global_values = set(_GLOBAL_VALUE_RE.findall(text))
+        global_names.update(global_values)
+        if node_type == NODE_CONSTANT:
+            for name in global_values:
+                global_[name].append(node)
+        elif node_type == NODE_VARIABLE:
+            function = int(node.get("function", -1))
+            for name in set(_LOCAL_VALUE_RE.findall(text)):
+                parts = name.split(".")
+                for end in range(1, len(parts) + 1):
+                    local[(function, ".".join(parts[:end]))].append(node)
+    return ObjectIndex(dict(local), dict(global_), global_names)
+
+
 def _split_carrier_arguments(arguments: str) -> list[str]:
     """Split LLVM bundle operands while respecting nested type delimiters."""
 
@@ -674,14 +709,8 @@ def _function_basenames(
     ]
 
 
-def _global_symbols(nodes: list[dict]) -> dict[str, GlobalSymbol]:
-    names = sorted(
-        {
-            name
-            for node in nodes
-            for name in _GLOBAL_VALUE_RE.findall(_full_text(node))
-        }
-    )
+def _global_symbols(names: set[str]) -> dict[str, GlobalSymbol]:
+    names = sorted(names)
     demangled = _demangle(names)
     result: dict[str, GlobalSymbol] = {}
     for name, value in zip(names, demangled):
@@ -700,54 +729,9 @@ def _global_symbols(nodes: list[dict]) -> dict[str, GlobalSymbol]:
     return result
 
 
-def _local_object_nodes(
-    nodes: list[dict],
-    function: int,
-    target: str,
-) -> list[dict]:
-    """Every ProGraML variable occurrence for one function-local object."""
-
-    return [
-        node
-        for node in nodes
-        if int(node.get("type", -1)) == NODE_VARIABLE
-        and int(node.get("function", -1)) == function
-        and any(
-            name == target or name.startswith(f"{target}.")
-            for name in _LOCAL_VALUE_RE.findall(_full_text(node))
-        )
-    ]
-
-
-def _global_object_nodes(
-    nodes: list[dict],
-    symbols: dict[str, GlobalSymbol],
-    *,
-    target: str,
-    owner_function: str,
-) -> list[dict]:
-    """Every ProGraML constant occurrence for one exact LLVM global object."""
-
-    matching_symbols = {
-        name
-        for name, symbol in symbols.items()
-        if symbol.object_name == target
-        and (not owner_function or symbol.owner_function == owner_function)
-    }
-    if not matching_symbols:
-        return []
-    return [
-        node
-        for node in nodes
-        if int(node.get("type", -1)) == NODE_CONSTANT
-        and matching_symbols
-        & set(_GLOBAL_VALUE_RE.findall(_full_text(node)))
-    ]
-
-
 def _carrier(
     node: dict,
-    nodes: list[dict],
+    objects: ObjectIndex,
     symbols: dict[str, GlobalSymbol],
 ) -> PragmaCarrier | None:
     if int(node.get("type", -1)) != NODE_INSTRUCTION:
@@ -773,14 +757,9 @@ def _carrier(
     function = int(node.get("function", -1))
     anchors: list[dict] = [node]
     for target in local_targets:
-        anchors.extend(_local_object_nodes(nodes, function, target))
+        anchors.extend(objects.local.get((function, target), ()))
     for name in global_names:
-        anchors.extend(
-            candidate
-            for candidate in nodes
-            if int(candidate.get("type", -1)) == NODE_CONSTANT
-            and name in _GLOBAL_VALUE_RE.findall(_full_text(candidate))
-        )
+        anchors.extend(objects.global_.get(name, ()))
     return PragmaCarrier(
         directive=_normalise_directive(match.group("directive")),
         targets=tuple(dict.fromkeys((*local_targets, *global_targets))),
@@ -836,7 +815,7 @@ def _entry(nodes: list[dict], function: int) -> dict | None:
 
 
 def _variable_anchor_groups(
-    nodes: list[dict],
+    objects: ObjectIndex,
     symbols: dict[str, GlobalSymbol],
     pragma: VitisPragma,
     function_ids: list[int],
@@ -848,14 +827,22 @@ def _variable_anchor_groups(
         anchors: list[dict] = []
         complete = True
         for target in pragma.targets:
-            target_nodes = _local_object_nodes(nodes, function, target)
+            target_nodes = objects.local.get((function, target), [])
             if not target_nodes:
-                target_nodes = _global_object_nodes(
-                    nodes,
-                    symbols,
-                    target=target,
-                    owner_function=pragma.function,
-                )
+                matching_symbols = {
+                    name
+                    for name, symbol in symbols.items()
+                    if symbol.object_name == target
+                    and (
+                        not pragma.function
+                        or symbol.owner_function == pragma.function
+                    )
+                }
+                target_nodes = [
+                    node
+                    for name in matching_symbols
+                    for node in objects.global_.get(name, ())
+                ]
             if not target_nodes:
                 complete = False
                 break
@@ -1011,8 +998,7 @@ def inject_vitis_pragmas(
 
     graph_path = Path(graph_path)
     records = read_vitis_pragma_dump(pragma_dump_path)
-    with graph_path.open() as handle:
-        graph = json.load(handle)
+    graph = _load_graph_json(graph_path)
     _remove_previous_injection(graph)
     nodes = graph.setdefault("nodes", [])
     links = graph.setdefault("links", [])
@@ -1020,7 +1006,8 @@ def inject_vitis_pragmas(
 
     demangled = _function_demangled(graph)
     basenames = _function_basenames(graph, demangled)
-    symbols = _global_symbols(nodes)
+    objects = _object_index(original_nodes)
+    symbols = _global_symbols(objects.global_names)
     source_loop_labels = _source_loop_labels(records)
     block_lookup: dict[tuple[int, str], dict] = {}
     block_stats = {
@@ -1044,7 +1031,9 @@ def inject_vitis_pragmas(
         function_entry_blocks.setdefault(function, block)
     carriers: list[PragmaCarrier] = []
     for node in original_nodes:
-        carrier = _carrier(node, original_nodes, symbols)
+        if int(node.get("type", -1)) != NODE_INSTRUCTION:
+            continue
+        carrier = _carrier(node, objects, symbols)
         if carrier is not None:
             carriers.append(carrier)
 
@@ -1088,7 +1077,7 @@ def inject_vitis_pragmas(
                 record_injected = True
         elif pragma.targets:
             for anchors in _variable_anchor_groups(
-                original_nodes,
+                objects,
                 symbols,
                 pragma,
                 sorted(function_ids),
@@ -1213,8 +1202,7 @@ def inject_vitis_pragmas(
     graph["block_enrichment"] = block_stats
     if label is not None:
         graph["labels"] = label
-    with graph_path.open("w") as handle:
-        json.dump(graph, handle, separators=(",", ":"))
+    _dump_graph_json(graph_path, graph)
     return {
         "pragma_dump_records": len(records),
         "carrier_pragmas_injected": carrier_injected,
@@ -1226,3 +1214,18 @@ def inject_vitis_pragmas(
         "block_nodes_injected": block_stats["blocks_injected"],
         "loop_scope_nodes": loop_scope_nodes,
     }
+
+
+def _load_graph_json(path: Path) -> dict:
+    if orjson is not None:
+        return orjson.loads(path.read_bytes())
+    with path.open() as handle:
+        return json.load(handle)
+
+
+def _dump_graph_json(path: Path, graph: dict) -> None:
+    if orjson is not None:
+        path.write_bytes(orjson.dumps(graph))
+        return
+    with path.open("w") as handle:
+        json.dump(graph, handle, separators=(",", ":"))

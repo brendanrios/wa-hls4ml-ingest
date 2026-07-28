@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 from .compiler import (
+    _remove_generated_weight_initializers,
     _remove_unsupported_resource_pragmas,
     _vitis_args,
     _vitis_env,
@@ -190,15 +191,20 @@ def _compile_requests(
     project_dir: Path,
     cfg: Config,
 ) -> dict[int, str]:
-    source = (project_dir / cfg.hls_source_file).resolve()
-    if not source.is_file():
-        raise FileNotFoundError(f"HLS source not found for pragma resolution: {source}")
+    firmware = (project_dir / cfg.hls_source_file).resolve().parent
+    headers = (firmware / "myproject.h", firmware / "parameters.h")
+    missing = [str(path) for path in headers if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(
+            "HLS config header(s) not found for pragma resolution: "
+            + ", ".join(missing)
+        )
 
     probes = "\n".join(
         _probe_source(index, request)
         for index, request in enumerate(requests)
     )
-    wrapper_text = f'#include "{source}"\n{probes}'
+    wrapper_text = "".join(f'#include "{header}"\n' for header in headers) + probes
     args = _vitis_args(project_dir, cfg)
     env = _vitis_env(cfg)
     with tempfile.TemporaryDirectory(prefix="vitis-pragma-values-") as temp:
@@ -230,6 +236,7 @@ def _compile_requests(
                 + " ".join(preprocess.stderr.strip().split())[-1000:]
             )
         _remove_unsupported_resource_pragmas(preprocessed)
+        _remove_generated_weight_initializers(preprocessed)
 
         compile_result = subprocess.run(
             [

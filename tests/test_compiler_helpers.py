@@ -5,6 +5,7 @@ from pathlib import Path
 from hls4ml_pipeline.pipeline.compiler import (
     _collapse_static_initializers,
     _failure_detail,
+    _remove_generated_weight_initializers,
     _remove_unsupported_resource_pragmas,
     _strip_nonsemantic_metadata,
 )
@@ -46,6 +47,23 @@ class CompilerHelperTests(unittest.TestCase):
         collapsed = _collapse_static_initializers(ir)
         self.assertNotIn("@expensive", collapsed)
         self.assertIn("define void @kernel()", collapsed)
+
+    def test_removes_only_generated_weight_header_values(self):
+        source = (
+            '# 1 "/project/firmware/weights/w2.h" 1\n'
+            "weight2_t w2[3] = {1.0, 2.0, 3.0};\n"
+            "scale_t s2[2] = {{1.0, -3}, {1.0, -2}};\n"
+            '# 1 "/project/firmware/myproject.cpp" 2\n'
+            "int lookup[2] = {4, 5};\n"
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "source.pp.cpp"
+            path.write_text(source)
+            self.assertEqual(_remove_generated_weight_initializers(path), 2)
+            cleaned = path.read_text()
+        self.assertIn("weight2_t w2[3];", cleaned)
+        self.assertIn("scale_t s2[2];", cleaned)
+        self.assertIn("int lookup[2] = {4, 5};", cleaned)
 
     def test_strips_metadata_but_keeps_instruction(self):
         ir = "  %1 = add i32 %a, %b, !dbg !12\n!12 = !{}\n"

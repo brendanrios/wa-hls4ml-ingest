@@ -24,6 +24,13 @@ _STATIC_INITIALIZER = re.compile(
     r"^(?P<header>define\s+internal\s+void\s+@__cxx_global_var_init(?:\.\d+)?\(\)[^{]*\{).*?^\}",
     re.MULTILINE | re.DOTALL,
 )
+_LINE_MARKER = re.compile(
+    r'(?m)^#\s+\d+\s+"(?P<path>[^"]+)"[^\n]*\n'
+)
+_WEIGHT_INITIALIZER = re.compile(
+    r"(?m)^(?P<declaration>[^\n;{}]*\[[^\n;{}]+\])"
+    r"\s*=\s*\{[^\n;]*\};"
+)
 
 
 def _failure_detail(output: str, limit: int = 1500) -> str:
@@ -91,6 +98,40 @@ def _remove_unsupported_resource_pragmas(preprocessed: Path) -> int:
     return count
 
 
+def _remove_generated_weight_initializers(preprocessed: Path) -> int:
+    """Keep generated weight declarations but omit their scalar values.
+
+    hls4ml emits each synthesis weight array as one enormous initializer line.
+    The graph pipeline already discards the resulting C++ startup functions,
+    so compiling every scalar constructor only wastes time and adds template
+    functions unrelated to the hardware CDFG. Restrict the rewrite to text
+    attributed by preprocessor line markers to ``firmware/weights/*.h``.
+    """
+
+    text = preprocessed.read_text()
+    markers = list(_LINE_MARKER.finditer(text))
+    pieces: list[str] = []
+    cursor = 0
+    count = 0
+    for index, marker in enumerate(markers):
+        start = marker.end()
+        end = markers[index + 1].start() if index + 1 < len(markers) else len(text)
+        pieces.append(text[cursor:start])
+        segment = text[start:end]
+        source = Path(marker.group("path"))
+        if source.suffix == ".h" and source.parent.name == "weights":
+            segment, removed = _WEIGHT_INITIALIZER.subn(
+                lambda match: f"{match.group('declaration').rstrip()};",
+                segment,
+            )
+            count += removed
+        pieces.append(segment)
+        cursor = end
+    if count:
+        preprocessed.write_text("".join(pieces))
+    return count
+
+
 def _collapse_static_initializers(ir: str) -> str:
     """Replace C++ global-constructor bodies with no-ops.
 
@@ -143,6 +184,7 @@ def _compile_vitis(project_dir: Path, source: Path, output_ll: Path, dump_path: 
             stage="Vitis preprocessing", cwd=project_dir, env=env, timeout=cfg.vitis_timeout_seconds,
         )
         _remove_unsupported_resource_pragmas(preprocessed)
+        _remove_generated_weight_initializers(preprocessed)
         result = _run(
             [
                 cfg.vitis_clang_binary, str(preprocessed), "-S", "-emit-llvm",

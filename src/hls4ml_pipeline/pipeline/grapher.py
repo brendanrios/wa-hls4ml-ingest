@@ -92,7 +92,7 @@ def _graph_via_binary(ll_path: Path, graph_path: Path, cfg: Config):
     """
     # Two-stage: IR → proto graph → JSON
     ir_result = subprocess.run(
-        [cfg.programl_binary, str(ll_path)],
+        [cfg.programl_binary, "--stdout_fmt=pb", str(ll_path)],
         capture_output=True,
         timeout=300,
     )
@@ -100,7 +100,7 @@ def _graph_via_binary(ll_path: Path, graph_path: Path, cfg: Config):
         raise RuntimeError(ir_result.stderr.decode()[:400])
 
     json_result = subprocess.run(
-        [cfg.programl_to_json_binary],
+        [cfg.programl_to_json_binary, "--stdin_fmt=pb"],
         input=ir_result.stdout,
         capture_output=True,
         timeout=300,
