@@ -30,6 +30,13 @@ VITIS_LABEL_COLUMNS = {
     "latency_report": ["cycles_max", "cycles_min", "estimated_clock", "interval_max", "interval_min", "target_clock"],
 }
 
+SYNTHESIS_METADATA_COLUMNS = (
+    "backend",
+    "target_part",
+    "vivado_version",
+    "hls4ml_version",
+)
+
 
 class LabelStore:
     """
@@ -77,6 +84,15 @@ class LabelStore:
                                     labels[col] = float(row[key][col])
                                 except (ValueError, TypeError):
                                     labels[col] = None
+
+                for col in SYNTHESIS_METADATA_COLUMNS:
+                    value = row.get(col)
+                    if value not in ("", None):
+                        labels[col] = str(value)
+                # wa-hls4ml predates an explicit backend field but its vendor
+                # metadata and reports are Vitis/Vivado outputs.
+                labels.setdefault("backend", "vitis")
+                labels["dataset_split"] = Path(path).parent.name
 
                 if labels is not None and "uram" not in labels:
                     labels["uram"] = 0.0    # problematic label in dataset
