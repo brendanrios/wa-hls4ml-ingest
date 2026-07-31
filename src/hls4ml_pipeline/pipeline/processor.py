@@ -355,7 +355,13 @@ def _process_projects(
                 else rec.get("label") if rec else None
             )
             label_is_missing = label_store is not None and (
-                not label or label.get("lut") in (None, "")
+                not label 
+                or label.get("lut") in (None, "")
+                or label.get("ff") in (None, "")
+                or label.get("dsp") in (None, "")
+                or label.get("bram") in (None, "")
+                or label.get("cycles_max") in (None, "")
+                or label.get("interval_max") in (None, "")
             )
 
             try:
