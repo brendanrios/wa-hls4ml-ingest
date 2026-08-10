@@ -119,7 +119,8 @@ inner.cond:
                 targets = [
                     link["target"]
                     for link in injected["links"]
-                    if link["flow"] == 3 and link["source"] == pragma["id"]
+                    if link["relation"] == "applies_to"
+                    and link["source"] == pragma["id"]
                 ]
                 self.assertEqual(targets, [block_nodes[block_name]["id"]])
                 self.assertEqual(
@@ -132,7 +133,7 @@ inner.cond:
                 )
                 self.assertEqual(
                     pragma["features"]["attachment_schema_version"],
-                    ["3"],
+                    ["4"],
                 )
                 self.assertEqual(
                     pragma["features"]["source_loop_label"],
@@ -143,19 +144,24 @@ inner.cond:
             dataflow_targets = [
                 link["target"]
                 for link in injected["links"]
-                if link["flow"] == 3 and link["source"] == dataflow["id"]
+                if link["relation"] == "applies_to"
+                and link["source"] == dataflow["id"]
             ]
-            self.assertEqual(dataflow_targets, [block_nodes["entry"]["id"]])
+            function_node = next(
+                node for node in injected["nodes"] if node["type"] == 5
+            )
+            self.assertEqual(dataflow_targets, [function_node["id"]])
             self.assertEqual(
                 dataflow["features"]["anchor_reason"],
-                ["function_scope_entry_block"],
+                ["function_scope"],
             )
 
             reuse = block_nodes["ReuseLoop"]
             reuse_members = {
                 link["target"]
                 for link in injected["links"]
-                if link["flow"] == 4 and link["source"] == reuse["id"]
+                if link["source"] == reuse["id"]
+                and link["relation"] in {"contains", "control"}
             }
             self.assertIn(1, reuse_members)
             self.assertIn(block_nodes["for.cond"]["id"], reuse_members)
@@ -253,12 +259,14 @@ inner.cond:
                 ["#pragma HLS ARRAY_PARTITION variable=weights complete"],
             )
             pragma_id = pragma_nodes[0]["id"]
-            pragma_targets = {
-                link["target"]
+            pragma_targets = [
+                injected["nodes"][link["target"]]
                 for link in injected["links"]
-                if link["flow"] == 3 and link["source"] == pragma_id
-            }
-            self.assertEqual(pragma_targets, {0, 1})
+                if link["relation"] == "applies_to"
+                and link["source"] == pragma_id
+            ]
+            self.assertEqual(len(pragma_targets), 1)
+            self.assertEqual(pragma_targets[0]["type"], 1)
 
             # Reinjection replaces, rather than duplicates, generated nodes.
             inject_vitis_pragmas(graph_path, dump_path)
@@ -317,7 +325,8 @@ inner.cond:
         targets = {
             link["target"]
             for link in injected["links"]
-            if link["source"] == pragma["id"] and link["flow"] == 3
+            if link["source"] == pragma["id"]
+            and link["relation"] == "applies_to"
         }
         self.assertEqual(targets, {1, 2})
         self.assertEqual(
@@ -409,12 +418,14 @@ inner.cond:
 
         injected = self._inject(graph, dump)
         pragma = next(node for node in injected["nodes"] if node["type"] == 3)
-        targets = {
-            link["target"]
+        targets = [
+            injected["nodes"][link["target"]]
             for link in injected["links"]
-            if link["source"] == pragma["id"] and link["flow"] == 3
-        }
-        self.assertEqual(targets, {0, 1, 2})
+            if link["source"] == pragma["id"]
+            and link["relation"] == "applies_to"
+        ]
+        self.assertEqual(len(targets), 2)
+        self.assertTrue(all(target["type"] == 2 for target in targets))
         self.assertEqual(
             pragma["features"]["resolved_global_symbols"], [symbol]
         )

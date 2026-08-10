@@ -35,13 +35,10 @@ NODE_INSTRUCTION = 0
 NODE_VARIABLE = 1
 NODE_CONSTANT = 2
 NODE_PRAGMA = 3
-NODE_BLOCK = 4
 FLOW_DATA = 1
 FLOW_PRAGMA = 3
-FLOW_BLOCK = 4
 PRAGMA_SCHEMA_VERSION = 2
-ATTACHMENT_SCHEMA_VERSION = 3
-BLOCK_SCHEMA_VERSION = 1
+ATTACHMENT_SCHEMA_VERSION = 4
 NUMERIC_PRAGMA_ARGUMENTS = {
     "ii",
     "factor",
@@ -79,18 +76,6 @@ _TARGET_KEYS = ("variable", "port")
 _CARRIER_DIRECTIVE_ALIASES = {
     ("stream", "reqd_pipe_depth"),
 }
-_LLVM_FUNCTION_RE = re.compile(
-    r'^define\b.*?@(?:"(?P<quoted>(?:\\.|[^"])*)"|'
-    r"(?P<plain>[-$._A-Za-z0-9]+))\("
-)
-_LLVM_BLOCK_RE = re.compile(
-    r'^\s*(?P<name>"(?:\\.|[^"])*"|[-$._A-Za-z0-9]+|[0-9]+):'
-    r"\s*(?:;.*)?$"
-)
-_LLVM_LABEL_REF_RE = re.compile(
-    r'label\s+%(?:"(?P<quoted>(?:\\.|[^"])*)"|'
-    r"(?P<plain>[-$._A-Za-z0-9]+|[0-9]+))"
-)
 
 
 @dataclass(frozen=True)
@@ -112,12 +97,6 @@ class VitisPragma:
     @property
     def text(self) -> str:
         return f"pragma.{self.directive}"
-
-
-@dataclass(frozen=True)
-class LlvmBlock:
-    name: str
-    successors: tuple[str, ...]
 
 
 def _normalise_directive(value: str) -> str:
@@ -223,9 +202,12 @@ def _full_text(node: dict) -> str:
 
 
 def _remove_previous_injection(graph: dict) -> None:
+    graph.pop("block_enrichment", None)
+    graph.pop("hierarchy_enrichment", None)
     injectors = {
         "ll_hls4ml.vitis_pragmas",
         "hls4ml_pipeline.vitis_pragmas",
+        "hls4ml_pipeline.llvm_hierarchy",
     }
     removed = {
         int(node["id"])
@@ -362,165 +344,6 @@ def _source_loop_labels(
             if enclosing:
                 resolved[(path, pragma_line)] = max(enclosing)[1]
     return resolved
-
-
-def _llvm_blocks(
-    llvm_path: str | Path,
-) -> dict[str, tuple[LlvmBlock, ...]]:
-    """Read function, block-name, and successor information in one LLVM pass."""
-
-    functions: dict[str, list[tuple[str, list[str]]]] = {}
-    function = ""
-    current_block: tuple[str, list[str]] | None = None
-    with Path(llvm_path).open(errors="replace") as llvm:
-        for raw_line in llvm:
-            if not function:
-                match = _LLVM_FUNCTION_RE.match(raw_line)
-                if match:
-                    function = match.group("quoted") or match.group("plain")
-                    functions[function] = []
-                continue
-            if raw_line.startswith("}"):
-                function = ""
-                current_block = None
-                continue
-            block_match = _LLVM_BLOCK_RE.match(raw_line.rstrip("\n"))
-            if block_match:
-                raw_name = block_match.group("name")
-                name = raw_name[1:-1] if raw_name.startswith('"') else raw_name
-                current_block = (name, [])
-                functions[function].append(current_block)
-                continue
-            if current_block is not None:
-                current_block[1].extend(
-                    match.group("quoted") or match.group("plain")
-                    for match in _LLVM_LABEL_REF_RE.finditer(raw_line)
-                )
-
-    return {
-        name: tuple(
-            LlvmBlock(block_name, tuple(dict.fromkeys(successors)))
-            for block_name, successors in blocks
-        )
-        for name, blocks in functions.items()
-    }
-
-
-def _add_block_nodes(
-    graph: dict,
-    nodes: list[dict],
-    links: list[dict],
-    llvm_path: str | Path,
-    source_loop_labels: set[str],
-) -> tuple[dict[tuple[int, str], dict], dict]:
-    """Add block nodes using verified LLVM-order to ProGraML-block mapping."""
-
-    parsed = _llvm_blocks(llvm_path)
-    function_names = [
-        str(item.get("name", "")).lstrip("@")
-        for item in graph.get("graph", {}).get("function", [])
-    ]
-    instructions_by_function_block: dict[tuple[int, int], list[dict]] = defaultdict(list)
-    block_order: dict[int, list[int]] = defaultdict(list)
-    seen_blocks: dict[int, set[int]] = defaultdict(set)
-    for node in nodes:
-        if (
-            int(node.get("type", -1)) != NODE_INSTRUCTION
-            or node.get("text") == "[external]"
-        ):
-            continue
-        function = int(node.get("function", -1))
-        block = int(node.get("block", -1))
-        instructions_by_function_block[(function, block)].append(node)
-        if block not in seen_blocks[function]:
-            seen_blocks[function].add(block)
-            block_order[function].append(block)
-
-    lookup: dict[tuple[int, str], dict] = {}
-    mapped_functions = 0
-    mapping_failures: list[dict] = []
-    block_cfg_edges = 0
-    membership_edges = 0
-    for function, symbol in enumerate(function_names):
-        llvm_blocks = parsed.get(symbol)
-        graph_blocks = block_order.get(function, [])
-        if llvm_blocks is None:
-            continue
-        if len(llvm_blocks) != len(graph_blocks):
-            mapping_failures.append(
-                {
-                    "function": function,
-                    "symbol": symbol,
-                    "llvm_blocks": len(llvm_blocks),
-                    "graph_blocks": len(graph_blocks),
-                }
-            )
-            continue
-        mapped_functions += 1
-        for llvm_block, graph_block in zip(llvm_blocks, graph_blocks):
-            block_node = {
-                "block": graph_block,
-                "features": {
-                    "schema_version": [str(BLOCK_SCHEMA_VERSION)],
-                    "injector": ["hls4ml_pipeline.vitis_pragmas"],
-                    "name": [llvm_block.name],
-                    "is_source_loop": [
-                        "true" if llvm_block.name in source_loop_labels else "false"
-                    ],
-                },
-                "function": function,
-                "id": len(nodes),
-                "text": "llvm.basic_block",
-                "type": NODE_BLOCK,
-            }
-            nodes.append(block_node)
-            lookup[(function, llvm_block.name)] = block_node
-            for instruction in instructions_by_function_block[(function, graph_block)]:
-                links.extend(
-                    (
-                        {
-                            "flow": FLOW_BLOCK,
-                            "key": 0,
-                            "position": 0,
-                            "source": block_node["id"],
-                            "target": int(instruction["id"]),
-                        },
-                        {
-                            "flow": FLOW_BLOCK,
-                            "key": 0,
-                            "position": 0,
-                            "source": int(instruction["id"]),
-                            "target": block_node["id"],
-                        },
-                    )
-                )
-                membership_edges += 2
-
-        for llvm_block in llvm_blocks:
-            source = lookup[(function, llvm_block.name)]
-            for successor_name in llvm_block.successors:
-                target = lookup.get((function, successor_name))
-                if target is None:
-                    continue
-                links.append(
-                    {
-                        "flow": FLOW_BLOCK,
-                        "key": 0,
-                        "position": 0,
-                        "source": source["id"],
-                        "target": target["id"],
-                    }
-                )
-                block_cfg_edges += 1
-
-    return lookup, {
-        "schema_version": BLOCK_SCHEMA_VERSION,
-        "blocks_injected": len(lookup),
-        "functions_mapped": mapped_functions,
-        "membership_edges": membership_edges,
-        "cfg_edges": block_cfg_edges,
-        "mapping_failures": mapping_failures,
-    }
 
 
 @dataclass(frozen=True)
@@ -755,7 +578,9 @@ def _carrier(
         )
     )
     function = int(node.get("function", -1))
-    anchors: list[dict] = [node]
+    # The carrier is only a compiler-inserted transport for the operand bundle.
+    # Attach recovered pragmas to the actual objects, then prune the carrier.
+    anchors: list[dict] = []
     for target in local_targets:
         anchors.extend(objects.local.get((function, target), ()))
     for name in global_names:
@@ -988,10 +813,10 @@ def inject_vitis_pragmas(
 ) -> dict[str, int]:
     """Inject compiler-reported Vitis pragma nodes into ``graph_path`` in place.
 
-    Carrier calls receive a pragma node plus links to the carrier instruction
-    and every graph occurrence of the exact carrier object. Variable pragmas
-    without carriers attach only when their objects resolve exactly. Function
-    pragmas attach to the exact function's entry as a coarse scope marker.
+    Carrier calls recover pragma semantics and attach the pragma node to every
+    exact carrier object; the compiler-only carrier instruction is then
+    removed. Variable pragmas without carriers attach only when their objects
+    resolve exactly. Function pragmas attach to the exact function hierarchy node.
     Labelled loop pragmas attach to their same-named LLVM basic-block node when
     ``llvm_path`` is available.
     """
@@ -1010,25 +835,28 @@ def inject_vitis_pragmas(
     symbols = _global_symbols(objects.global_names)
     source_loop_labels = _source_loop_labels(records)
     block_lookup: dict[tuple[int, str], dict] = {}
-    block_stats = {
-        "schema_version": BLOCK_SCHEMA_VERSION,
-        "blocks_injected": 0,
+    function_lookup: dict[int, dict] = {}
+    hierarchy_stats = {
+        "schema_version": 2,
+        "function_nodes_injected": 0,
+        "block_nodes_injected": 0,
         "functions_mapped": 0,
-        "membership_edges": 0,
+        "instruction_membership_edges": 0,
+        "function_membership_edges": 0,
         "cfg_edges": 0,
+        "cfg_validation_failures": [],
         "mapping_failures": [],
     }
     if llvm_path is not None:
-        block_lookup, block_stats = _add_block_nodes(
+        from .hierarchy import add_llvm_hierarchy
+
+        block_lookup, function_lookup, hierarchy_stats = add_llvm_hierarchy(
             graph,
             nodes,
             links,
             llvm_path,
             set(source_loop_labels.values()),
         )
-    function_entry_blocks: dict[int, dict] = {}
-    for (function, _), block in block_lookup.items():
-        function_entry_blocks.setdefault(function, block)
     carriers: list[PragmaCarrier] = []
     for node in original_nodes:
         if int(node.get("type", -1)) != NODE_INSTRUCTION:
@@ -1122,18 +950,18 @@ def inject_vitis_pragmas(
                     )
             else:
                 for function in sorted(function_ids):
-                    entry = function_entry_blocks.get(function)
-                    reason = "function_scope_entry_block"
-                    if entry is None:
-                        entry = _entry(original_nodes, function)
-                        reason = "function_scope_entry"
-                    if entry is None:
+                    function_node = function_lookup.get(function)
+                    reason = "function_scope"
+                    if function_node is None:
+                        function_node = _entry(original_nodes, function)
+                        reason = "function_scope_entry_fallback"
+                    if function_node is None:
                         continue
                     _add_pragma_node(
                         nodes,
                         links,
                         pragma,
-                        [entry],
+                        [function_node],
                         reason,
                         "coarse_scope",
                     )
@@ -1190,6 +1018,28 @@ def inject_vitis_pragmas(
             cfg=cfg,
         )
 
+    from .intrinsics import prune_nonsemantic_intrinsics
+
+    intrinsic_pruning = prune_nonsemantic_intrinsics(graph)
+    hierarchy_stats["instruction_membership_edges"] -= intrinsic_pruning[
+        "block_membership_edges_removed"
+    ]
+    hierarchy_stats["function_membership_edges"] -= intrinsic_pruning[
+        "function_membership_edges_removed"
+    ]
+    hierarchy_stats["function_nodes_injected"] -= intrinsic_pruning[
+        "function_nodes_removed"
+    ]
+    hierarchy_stats["block_nodes_injected"] -= intrinsic_pruning[
+        "block_nodes_removed"
+    ]
+    hierarchy_stats["functions_mapped"] -= intrinsic_pruning[
+        "function_nodes_removed"
+    ]
+    hierarchy_stats["cfg_edges"] -= intrinsic_pruning[
+        "block_cfg_edges_removed"
+    ]
+
     graph["pragma_injection"] = {
         "schema_version": PRAGMA_SCHEMA_VERSION,
         "attachment_schema_version": ATTACHMENT_SCHEMA_VERSION,
@@ -1199,7 +1049,11 @@ def inject_vitis_pragmas(
         "unresolved_loop_scopes": unresolved_loop_scopes,
         "unmatched_records": unmatched_records,
     }
-    graph["block_enrichment"] = block_stats
+    graph["hierarchy_enrichment"] = hierarchy_stats
+    graph["intrinsic_pruning"] = intrinsic_pruning
+    from .relations import canonicalize_relations
+
+    relation_stats = canonicalize_relations(graph)
     if label is not None:
         graph["labels"] = label
     _dump_graph_json(graph_path, graph)
@@ -1211,7 +1065,10 @@ def inject_vitis_pragmas(
         "pragma_nodes_injected": injected,
         "pragmas_unmatched": unmatched,
         "numeric_arguments_resolved": numeric_arguments_resolved,
-        "block_nodes_injected": block_stats["blocks_injected"],
+        "function_nodes_injected": hierarchy_stats["function_nodes_injected"],
+        "block_nodes_injected": hierarchy_stats["block_nodes_injected"],
+        "intrinsic_nodes_pruned": intrinsic_pruning["nodes_removed"],
+        "canonical_relations": sum(relation_stats["relations"].values()),
         "loop_scope_nodes": loop_scope_nodes,
     }
 
