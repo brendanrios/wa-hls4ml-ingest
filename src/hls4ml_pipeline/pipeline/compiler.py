@@ -164,6 +164,98 @@ def _strip_nonsemantic_metadata(ir: str) -> str:
     return re.sub(r"^!.*(?:\n|$)", "", ir, flags=re.MULTILINE)
 
 
+def _restore_target_triple(ir: str, original: str) -> str:
+    """Restore the Vitis target after stock opt uses an analysis-only triple."""
+
+    match = _TARGET_TRIPLE.search(original)
+    if match is None:
+        raise ValueError("Original LLVM IR has no target triple")
+    replacement = match.group(0)
+    restored, count = _TARGET_TRIPLE.subn(replacement, ir, count=1)
+    if count != 1:
+        raise ValueError("Canonicalized LLVM IR has no unique target triple")
+    return restored
+
+
+def _hierarchy_signature(ir_path: Path) -> dict[str, tuple[tuple[str, tuple[str, ...]], ...]]:
+    """Return the function/block adjacency required by hierarchy enrichment.
+
+    Successor order is deliberately ignored. InstCombine can negate a branch
+    condition and swap its true/false labels without changing CFG adjacency;
+    canonical graph edges do not retain that branch ordering.
+    """
+
+    from .hierarchy import parse_llvm_hierarchy
+
+    return {
+        function: tuple(
+            (block.name, tuple(sorted(block.successors))) for block in blocks
+        )
+        for function, blocks in parse_llvm_hierarchy(ir_path).items()
+    }
+
+
+def _validate_canonicalized_ir(original: Path, candidate: Path) -> None:
+    """Reject rewrites that invalidate hierarchy or HLS pragma enrichment."""
+
+    original_text = original.read_text()
+    candidate_text = candidate.read_text()
+    if _hierarchy_signature(candidate) != _hierarchy_signature(original):
+        raise RuntimeError(
+            "LLVM canonicalization changed the function/block CFG signature"
+        )
+    for label, pattern in (
+        ("Vitis intrinsic", _VITIS_INTRINSIC),
+        ("pragma carrier", _PRAGMA_CARRIER),
+    ):
+        before = len(pattern.findall(original_text))
+        after = len(pattern.findall(candidate_text))
+        if after != before:
+            raise RuntimeError(
+                f"LLVM canonicalization changed {label} count: {before} -> {after}"
+            )
+
+
+def _canonicalize_llvm_ir(
+    source: Path,
+    destination: Path,
+    cfg: Config,
+    *,
+    cwd: Path,
+    env: dict[str, str],
+) -> None:
+    """Run the explicitly configured conservative LLVM pass pipeline."""
+
+    passes = cfg.llvm_canonicalization_passes.strip()
+    if not passes:
+        destination.write_text(source.read_text())
+        return
+    opt_binary = Path(cfg.llvm_opt_binary)
+    if not opt_binary.is_file():
+        raise FileNotFoundError(f"Required LLVM opt tool not found: {opt_binary}")
+    optimized = source.with_name("canonicalized.ll")
+    _run(
+        [
+            str(opt_binary),
+            "-S",
+            "-opaque-pointers=0",
+            f"-mtriple={cfg.llvm_analysis_triple}",
+            f"-passes={passes}",
+            str(source),
+            "-o",
+            str(optimized),
+        ],
+        stage="LLVM canonicalization",
+        cwd=cwd,
+        env=env,
+        timeout=cfg.vitis_timeout_seconds,
+    )
+    restored = _restore_target_triple(optimized.read_text(), source.read_text())
+    optimized.write_text(restored)
+    _validate_canonicalized_ir(source, optimized)
+    destination.write_text(restored)
+
+
 def _compile_vitis(project_dir: Path, source: Path, output_ll: Path, dump_path: Path, cfg: Config) -> None:
     for path in (Path(cfg.vitis_clang_binary),):
         if not path.is_file():

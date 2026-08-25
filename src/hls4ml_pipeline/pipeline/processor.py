@@ -372,9 +372,10 @@ def _process_projects(
                 project_dir: Optional[Path] = None
                 kernel_name = rec.get("kernel_name") if rec else None
                 if start_stage == "source":
-                    # Label eligibility is already known, but every compact source
-                    # is retained so the local archive remains complete.
-                    if cfg.delete_source_after_compile and project_ref.is_file():
+                    # Always retain a compact source snapshot. The setting only
+                    # controls whether the full extracted source cache is purged
+                    # after processing the archive.
+                    if project_ref.is_file():
                         project_dir, archive_kernel = extract_inner_source(
                             project_ref,
                             cfg.source_path_for(type_, n, project_name),
@@ -389,11 +390,7 @@ def _process_projects(
                             force=force,
                         )
                         kernel_name = kernel_name or project_dir.resolve().name
-                    if (
-                        cfg.delete_source_after_compile
-                        and project_dir
-                        != cfg.source_path_for(type_, n, project_name).resolve()
-                    ):
+                    if project_dir != cfg.source_path_for(type_, n, project_name).resolve():
                         project_dir = _retain_project_source(
                             type_, n, project_name, project_dir, cfg
                         )

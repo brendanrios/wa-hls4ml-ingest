@@ -18,8 +18,8 @@ from hls4ml_pipeline.pipeline.reconstruct import reconstruct_registry
 from hls4ml_pipeline.pipeline.registry import Registry
 
 
-def _make_project(root: Path) -> Path:
-    project = root / "kernel"
+def _make_project(root: Path, name: str = "kernel") -> Path:
+    project = root / name
     firmware = project / "firmware"
     (firmware / "weights").mkdir(parents=True)
     (firmware / "myproject.cpp").write_text('#include "parameters.h"\n')
@@ -208,9 +208,10 @@ class SourceRetentionTests(unittest.TestCase):
             cfg.ensure_dirs()
             registry = Registry(cfg.registry_path)
             registry.register_archive("3layer", 1)
-            projects = [root / "project-a", root / "project-b"]
-            for project in projects:
-                project.mkdir()
+            projects = [
+                _make_project(root, "project-a"),
+                _make_project(root, "project-b"),
+            ]
 
             events = []
 
@@ -268,6 +269,11 @@ class SourceRetentionTests(unittest.TestCase):
                     "process:project-b",
                 ],
             )
+            for project in projects:
+                retained = cfg.source_path_for("3layer", 1, project.name)
+                self.assertTrue((retained / "firmware").is_dir())
+                self.assertTrue((retained / "hls4ml_config.yml").is_file())
+                self.assertFalse((retained / "vitis_hls.log").exists())
 
     def test_process_workers_return_results_to_parent_registry(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -284,8 +290,8 @@ class SourceRetentionTests(unittest.TestCase):
             labels = {}
 
             for project in projects:
-                project.mkdir()
-                labels[project.name] = {"lut": 1.0}
+                _make_project(project.parent, project.name)
+                labels[project.name] = _complete_label()
                 ll_path = cfg.ll_path_for("3layer", 1, project.name)
                 ll_path.parent.mkdir(parents=True, exist_ok=True)
                 ll_path.write_text("; retained LLVM\n")

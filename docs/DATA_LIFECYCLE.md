@@ -36,7 +36,7 @@ all local source forms are absent, and do it explicitly with `--force-download`.
 
 ## Compact retained source
 
-With `delete_source_after_compile=true`, each extracted project is reduced to:
+Every source-stage run saves a compact project snapshot at:
 
 ```text
 data/source/<type>/archive_<n>/<project_name>/
@@ -47,9 +47,13 @@ data/source/<type>/archive_<n>/<project_name>/
 The complete `firmware/` tree is copied without filtering, so generated headers,
 weights, `nnet_utils`, `ap_types`, and future include files remain available.
 This compact path becomes the registry's canonical `project_dir` before
-compilation and graph generation. Once every project has a validated compact
-snapshot, the full extracted archive is deleted. Compilation retries then use
-`data/source/` directly without downloading or extracting the archive again.
+compilation and graph generation. With `delete_source_after_compile=true`, the
+outer extraction cache is deleted after every project has a validated compact
+snapshot. With it set to `false`, the outer cache and inner tarballs are kept as
+well; the compact snapshot is still always created. Inner tarballs are streamed
+directly into compact snapshots, so a second full project tree is not
+materialized merely to retain source. Compilation retries use `data/source/`
+directly without downloading or extracting the archive again.
 
 ## Before deleting derived artifacts
 

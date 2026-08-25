@@ -23,12 +23,14 @@ from hls4ml_pipeline.cli.cli import find_label_jsons
 from hls4ml_pipeline.pipeline import compiler, pragma_values, pragmas
 from hls4ml_pipeline.pipeline.compiler import compile_project_to_ll
 from hls4ml_pipeline.pipeline.config import Config
+from hls4ml_pipeline.pipeline.downloader import extract_inner_archive
 from hls4ml_pipeline.pipeline.labels import LabelStore, attach_label_to_graph
 from hls4ml_pipeline.pipeline.processor import _retain_project_source
 from hls4ml_pipeline.pipeline.registry import Registry
 
 
 TOP_LEVEL_STAGES = (
+    "inner_extraction_total",
     "source_snapshot",
     "compile_total",
     "programl_llvm2graph",
@@ -96,10 +98,26 @@ def _candidate_projects(cfg: Config, type_: str, archive: int) -> list[Path]:
     return projects
 
 
+def _candidate_inner_archives(cfg: Config, type_: str, archive: int) -> list[Path]:
+    extract_dir = cfg.extract_path_for(type_, archive)
+    archives = sorted(extract_dir.glob("*.tar.gz"))
+    if not archives:
+        raise FileNotFoundError(
+            f"No inner project archives found in extracted archive: {extract_dir}"
+        )
+    return archives
+
+
+def _project_name(path: Path) -> str:
+    return path.name.removesuffix(".tar.gz")
+
+
 def _selection_size(cfg: Config, type_: str, archive: int, project: Path) -> int:
-    ll_path = cfg.ll_path_for(type_, archive, project.name)
+    ll_path = cfg.ll_path_for(type_, archive, _project_name(project))
     if ll_path.is_file():
         return ll_path.stat().st_size
+    if project.is_file():
+        return project.stat().st_size
     return sum(path.stat().st_size for path in project.rglob("*") if path.is_file())
 
 
@@ -122,9 +140,14 @@ def _select_projects(
     names: list[str] | None,
     samples: int,
     eligible_names: set[str],
+    from_inner_archives: bool = False,
 ) -> list[Path]:
-    all_candidates = _candidate_projects(cfg, type_, archive)
-    all_by_name = {path.name: path for path in all_candidates}
+    all_candidates = (
+        _candidate_inner_archives(cfg, type_, archive)
+        if from_inner_archives
+        else _candidate_projects(cfg, type_, archive)
+    )
+    all_by_name = {_project_name(path): path for path in all_candidates}
     if names:
         missing = sorted(set(names) - set(all_by_name))
         if missing:
@@ -140,7 +163,7 @@ def _select_projects(
         return [all_by_name[name] for name in names]
 
     candidates = [
-        path for path in all_candidates if path.name in eligible_names
+        path for path in all_candidates if _project_name(path) in eligible_names
     ]
     if not candidates:
         raise FileNotFoundError(
@@ -257,7 +280,11 @@ def _instrument(
         (pragma_values, "resolve_numeric_arguments", "numeric_resolution_total"),
     )
     for module, name, timing_name in targets:
-        original = getattr(module, name)
+        # Internal helpers evolve with the pragma implementation. Missing
+        # optional hooks should not prevent the benchmark from running.
+        original = getattr(module, name, None)
+        if original is None:
+            continue
         replacements.append((module, name, original))
         setattr(module, name, _timed(timing_name, original, timings, calls))
 
@@ -325,6 +352,7 @@ def benchmark_project(
     label: dict,
     merge_label: bool = True,
 ) -> dict:
+    project_name = _project_name(source)
     timings: dict[str, float] = {}
     calls: dict[str, int] = {}
     replacements, original_run = _instrument(timings, calls)
@@ -341,12 +369,22 @@ def benchmark_project(
             cfg.ensure_dirs()
             registry = Registry(cfg.registry_path)
             registry.register_archive(type_, archive)
-            registry.register_project(type_, archive, source.name)
+            registry.register_project(type_, archive, project_name)
 
             total_started = time.perf_counter()
+            project_input = source
+            if source.is_file():
+                started = time.perf_counter()
+                project_input = extract_inner_archive(
+                    source,
+                    Path(temp) / "full-extracted" / "projects",
+                    force=True,
+                )
+                timings["inner_extraction_total"] = time.perf_counter() - started
+
             started = time.perf_counter()
             retained = _retain_project_source(
-                type_, archive, source.name, source, cfg
+                type_, archive, project_name, project_input, cfg
             )
             timings["source_snapshot"] = time.perf_counter() - started
 
@@ -354,7 +392,7 @@ def benchmark_project(
             ll_path = compile_project_to_ll(
                 type_,
                 archive,
-                source.name,
+                project_name,
                 retained,
                 cfg,
                 registry,
@@ -363,7 +401,7 @@ def benchmark_project(
             timings["compile_total"] = time.perf_counter() - started
 
             graph_path = (
-                cfg.graphs_path_for(type_, archive) / f"{source.name}.json"
+                cfg.graphs_path_for(type_, archive) / f"{project_name}.json"
             )
             graph_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -390,7 +428,7 @@ def benchmark_project(
             started = time.perf_counter()
             pragma_stats = pragmas.inject_vitis_pragmas(
                 graph_path,
-                cfg.pragma_dump_path_for(type_, archive, source.name),
+                cfg.pragma_dump_path_for(type_, archive, project_name),
                 llvm_path=ll_path,
                 project_dir=retained,
                 cfg=cfg,
@@ -410,7 +448,7 @@ def benchmark_project(
 
             final_graph = json.loads(graph_path.read_text())
             return {
-                "project": source.name,
+                "project": project_name,
                 "kernel": kernel_name,
                 "ll_bytes": ll_path.stat().st_size,
                 "raw_graph_bytes": len(json_graph.stdout),
@@ -489,9 +527,10 @@ def _run_benchmarks(
     if workers == 1:
         work = [(None, source) for source in selected]
         for index, (_, source) in enumerate(work, 1):
+            project_name = _project_name(source)
             print(
-                f"[{index}/{len(selected)}] {source.name[:8]} "
-                f"{kernels.get(source.name, '')}",
+                f"[{index}/{len(selected)}] {project_name[:8]} "
+                f"{kernels.get(project_name, '')}",
                 flush=True,
             )
             started = time.perf_counter()
@@ -501,13 +540,13 @@ def _run_benchmarks(
                     type_,
                     archive,
                     source,
-                    kernels.get(source.name, ""),
-                    labels[source.name],
+                    kernels.get(project_name, ""),
+                    labels[project_name],
                 )
             except Exception as exc:
                 failure = {
-                    "project": source.name,
-                    "kernel": kernels.get(source.name, ""),
+                    "project": project_name,
+                    "kernel": kernels.get(project_name, ""),
                     "elapsed": round(time.perf_counter() - started, 6),
                     "error": " ".join(str(exc).split()),
                 }
@@ -540,33 +579,34 @@ def _run_benchmarks(
                     type_,
                     archive,
                     source,
-                    kernels.get(source.name, ""),
-                    labels[source.name],
+                    kernels.get(_project_name(source), ""),
+                    labels[_project_name(source)],
                 ): source
                 for source in selected
             }
             for future in as_completed(futures):
                 source = futures[future]
+                project_name = _project_name(source)
                 completed += 1
                 try:
                     result = future.result()
                 except Exception as exc:
                     failure = {
-                        "project": source.name,
-                        "kernel": kernels.get(source.name, ""),
+                        "project": project_name,
+                        "kernel": kernels.get(project_name, ""),
                         "elapsed": None,
                         "error": " ".join(str(exc).split()),
                     }
                     failures.append(failure)
                     print(
-                        f"[{completed}/{len(selected)}] {source.name[:8]} "
+                        f"[{completed}/{len(selected)}] {project_name[:8]} "
                         f"FAILED: {failure['error']}",
                         flush=True,
                     )
                     continue
                 results.append(result)
                 print(
-                    f"[{completed}/{len(selected)}] {source.name[:8]} "
+                    f"[{completed}/{len(selected)}] {project_name[:8]} "
                     f"completed in {result['timings']['total']:.2f}s",
                     flush=True,
                 )
@@ -593,6 +633,14 @@ def main() -> None:
         "--projects",
         nargs="+",
         help="Exact project UUIDs/names to benchmark instead of sampling",
+    )
+    parser.add_argument(
+        "--from-inner-archives",
+        action="store_true",
+        help=(
+            "Benchmark from inner .tar.gz files already revealed by outer "
+            "extraction; includes full inner extraction and compact retention"
+        ),
     )
     parser.add_argument(
         "--labels",
@@ -636,6 +684,7 @@ def main() -> None:
         args.projects,
         args.samples,
         set(labels),
+        from_inner_archives=args.from_inner_archives,
     )
     kernels = {
         name: str(record.get("kernel_name") or "")
@@ -643,6 +692,7 @@ def main() -> None:
     }
     print(
         f"Benchmarking {len(selected)} project(s) with {workers} worker(s); "
+        f"input={'inner archives' if args.from_inner_archives else 'retained sources'}; "
         f"eligibility from {label_source}; all generated artifacts are temporary."
     )
 

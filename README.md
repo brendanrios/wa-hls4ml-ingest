@@ -96,6 +96,10 @@ flags rebuild them.
 See [docs/DATA_LIFECYCLE.md](docs/DATA_LIFECYCLE.md) for the recommended backup,
 manifest, and recovery workflow.
 
+The compiler argument, LLVM canonicalization, weight-initializer, and related
+IR-ablation audit is documented in
+[docs/COMPILATION_AUDIT.md](docs/COMPILATION_AUDIT.md).
+
 To benchmark detailed per-project processing costs without changing pipeline
 state, run:
 
@@ -109,7 +113,11 @@ The script recompiles and regraphs under per-project temporary directories,
 reports compilation, ProGraML, block enrichment, pragma attachment, numeric
 resolution, JSON timing, batch throughput, and effective concurrency, then
 deletes all generated artifacts. It defaults to `num_workers` from the config;
-pass `--workers 1` for a sequential baseline or `--workers N` to test a
+add `--from-inner-archives` to benchmark the post-outer-extraction path too:
+full inner-project extraction, compact source retention, compilation, graphing,
+and pragma processing. This reads inner archives from `data/cache/extracted/`
+and still writes all benchmark outputs to temporary directories. Pass
+`--workers 1` for a sequential baseline or `--workers N` to test a
 specific concurrency. Pass
 `--output report.json` only when a persistent machine-readable report is wanted.
 Only projects with valid synthesis labels are eligible. Labels are read from

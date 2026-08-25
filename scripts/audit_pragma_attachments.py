@@ -24,7 +24,6 @@ NODE_INSTRUCTION = 0
 NODE_VARIABLE = 1
 NODE_CONSTANT = 2
 NODE_PRAGMA = 3
-FLOW_PRAGMA = 3
 
 _CARRIER_DIRECTIVE_RE = re.compile(r'\[\s*"xlx_([A-Za-z0-9_]+)"')
 _SSA_NAME_RE = re.compile(r"%([A-Za-z_$.-][\w$.-]*)")
@@ -41,6 +40,14 @@ _CARRIER_REASONS = {
 def _full_text(node: dict) -> str:
     value = node.get("features", {}).get("full_text", [])
     return "\n".join(value) if isinstance(value, list) else str(value)
+
+
+def _is_pragma_edge(link: dict) -> bool:
+    """Accept both the current relation schema and legacy numeric flow JSON."""
+
+    if link.get("relation") == "applies_to":
+        return True
+    return link.get("flow") == 3
 
 
 def _demangle(names: list[str]) -> list[str]:
@@ -144,6 +151,7 @@ def audit(ll_dir: Path, graph_dir: Path, example_limit: int = 12) -> dict:
 
     for stem in complete:
         records = read_vitis_pragma_dump(dump_paths[stem])
+        ir_text = ll_paths[stem].read_text(errors="replace")
         total_dump_records += len(records)
         dump_directives.update(record.directive for record in records)
         records_by_key: dict[tuple[str, int, str, str], list] = defaultdict(list)
@@ -167,12 +175,26 @@ def audit(ll_dir: Path, graph_dir: Path, example_limit: int = 12) -> dict:
 
         outgoing: dict[int, list[dict]] = defaultdict(list)
         for link in graph.get("links", []):
-            if int(link.get("flow", -1)) != FLOW_PRAGMA:
+            if not _is_pragma_edge(link):
                 continue
             source = int(link["source"])
             target = nodes.get(int(link["target"]))
             if target is not None:
                 outgoing[source].append(target)
+
+        variable_consumers: dict[int, list[dict]] = defaultdict(list)
+        for link in graph.get("links", []):
+            if link.get("relation") != "operand":
+                continue
+            source = nodes.get(int(link["source"]))
+            target = nodes.get(int(link["target"]))
+            if (
+                source is not None
+                and target is not None
+                and int(source.get("type", -1)) == NODE_VARIABLE
+                and int(target.get("type", -1)) == NODE_INSTRUCTION
+            ):
+                variable_consumers[int(source["id"])].append(target)
 
         unmatched = graph.get("pragma_injection", {}).get("unmatched_records", [])
         total_unmatched += len(unmatched)
@@ -316,6 +338,16 @@ def audit(ll_dir: Path, graph_dir: Path, example_limit: int = 12) -> dict:
                     if int(anchor.get("type", -1)) == NODE_INSTRUCTION
                     and "llvm.sideeffect" in _full_text(anchor)
                 ]
+                # Carrier pragmas are attached to the semantic variable, not
+                # necessarily to the sideeffect instruction that mentions it.
+                # Validate the carrier by following the variable's real
+                # operand edges to its consuming instruction(s).
+                carrier_instructions.extend(
+                    consumer
+                    for anchor in anchors
+                    if int(anchor.get("type", -1)) == NODE_VARIABLE
+                    for consumer in variable_consumers[int(anchor["id"])]
+                )
                 expected_directives = {directive}
                 if directive == "stream":
                     expected_directives.add("reqd_pipe_depth")
@@ -326,7 +358,23 @@ def audit(ll_dir: Path, graph_dir: Path, example_limit: int = 12) -> dict:
                     )
                     for anchor in carrier_instructions
                 ):
-                    carrier_directive_failures += 1
+                    # ProGraML intentionally prunes llvm.sideeffect marker
+                    # calls. In that schema the surviving proof is the exact
+                    # target variable anchor plus the carrier directive in the
+                    # paired IR, not a graph instruction node.
+                    ir_target_names = [
+                        f"%{target}" for target in targets
+                    ] + [f"@{target}" for target in targets]
+                    carrier_lines = ir_text.splitlines()
+                    if not any(
+                        any(
+                            f'"xlx_{expected}"' in line
+                            and any(name in line for name in ir_target_names)
+                            for line in carrier_lines
+                        )
+                        for expected in expected_directives
+                    ):
+                        carrier_directive_failures += 1
                 if targets:
                     exact_target_anchors = [
                         anchor

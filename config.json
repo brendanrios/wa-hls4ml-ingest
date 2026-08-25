@@ -4,14 +4,18 @@
   "vitis_root": "/opt/Xilinx/2025.2/Vitis",
   "vitis_clang_binary": "/opt/Xilinx/2025.2/lnx64/tools/clang-16/bin/clang",
   "vitis_target": "fpga64-xilinx-linux-gnu",
+  "llvm_canonicalization_passes": "sroa,mem2reg",
+  "enrich_natural_loops": false,
   "hls_source_file": "firmware/myproject.cpp",
 
   "programl_binary": "/home/brend/projects/ir_parsing/ProGraML/bazel-bin/programl/bin/llvm2graph-16",
   "programl_to_json_binary": "/home/brend/projects/ir_parsing/ProGraML/bazel-bin/programl/bin/graph2json",
 
   "hf_base_url": "https://huggingface.co/datasets/fastmachinelearning/wa-hls4ml-projects/resolve/main",
+  "allow_downloads": true,
 
   "num_workers": 8,
   "delete_tarballs_after_extract": true,
-  "delete_source_after_compile": true
+  "delete_source_after_compile": true,
+  "delete_ll_after_graph": false
 }
