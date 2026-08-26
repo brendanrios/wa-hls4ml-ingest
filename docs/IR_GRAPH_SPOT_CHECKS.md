@@ -4,7 +4,7 @@ This checklist is for auditing a saved `.ll` file against its saved graph JSON.
 The companion script is `scripts/audit_ir_graph.py`; it is dependency-free:
 
 ```bash
-python3 hls4ml_pipeline/scripts/audit_ir_graph.py \
+python3 wa_hls4ml_ingest/scripts/audit_ir_graph.py \
   --ll data/ll/rule4ml/archive_1/0a71f622badcce1444e4220a7e8acd51.ll \
   --graph data/graphs/rule4ml/archive_1/0a71f622badcce1444e4220a7e8acd51.json \
   --focus '%isneg.i'

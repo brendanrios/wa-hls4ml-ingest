@@ -4,10 +4,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from hls4ml_pipeline.pipeline.config import Config
-from hls4ml_pipeline.pipeline.force import ForceOptions
-from hls4ml_pipeline.pipeline.processor import process_archive
-from hls4ml_pipeline.pipeline.registry import Registry
+from wa_hls4ml_ingest.pipeline.config import Config
+from wa_hls4ml_ingest.pipeline.force import ForceOptions
+from wa_hls4ml_ingest.pipeline.processor import process_archive
+from wa_hls4ml_ingest.pipeline.registry import Registry
 
 
 class ProcessorRegraphTests(unittest.TestCase):
@@ -75,27 +75,27 @@ class ProcessorRegraphTests(unittest.TestCase):
 
             with (
                 patch(
-                    "hls4ml_pipeline.pipeline.processor.download_archive",
+                    "wa_hls4ml_ingest.pipeline.processor.download_archive",
                     side_effect=AssertionError("download must not run"),
                 ),
                 patch(
-                    "hls4ml_pipeline.pipeline.processor.extract_outer_archive",
+                    "wa_hls4ml_ingest.pipeline.processor.extract_outer_archive",
                     side_effect=AssertionError("outer extraction must not run"),
                 ),
                 patch(
-                    "hls4ml_pipeline.pipeline.processor.extract_inner_archive",
+                    "wa_hls4ml_ingest.pipeline.processor.extract_inner_archive",
                     side_effect=AssertionError("inner extraction must not run"),
                 ),
                 patch(
-                    "hls4ml_pipeline.pipeline.processor.compile_project_to_ll",
+                    "wa_hls4ml_ingest.pipeline.processor.compile_project_to_ll",
                     side_effect=AssertionError("compilation must not run"),
                 ),
                 patch(
-                    "hls4ml_pipeline.pipeline.processor.graph_project",
+                    "wa_hls4ml_ingest.pipeline.processor.graph_project",
                     side_effect=fake_graph,
                 ),
                 patch(
-                    "hls4ml_pipeline.pipeline.processor.attach_label_to_graph",
+                    "wa_hls4ml_ingest.pipeline.processor.attach_label_to_graph",
                     side_effect=AssertionError(
                         "new graph must not be rewritten to attach its label"
                     ),

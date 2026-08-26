@@ -5,17 +5,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from hls4ml_pipeline.pipeline.config import Config
-from hls4ml_pipeline.pipeline.downloader import extract_inner_source
-from hls4ml_pipeline.pipeline.processor import (
+from wa_hls4ml_ingest.pipeline.config import Config
+from wa_hls4ml_ingest.pipeline.downloader import extract_inner_source
+from wa_hls4ml_ingest.pipeline.processor import (
     _process_projects,
     _retain_project_source,
     process_archive,
 )
-from hls4ml_pipeline.pipeline.force import ForceOptions
-from hls4ml_pipeline.pipeline.labels import LabelStore
-from hls4ml_pipeline.pipeline.reconstruct import reconstruct_registry
-from hls4ml_pipeline.pipeline.registry import Registry
+from wa_hls4ml_ingest.pipeline.force import ForceOptions
+from wa_hls4ml_ingest.pipeline.labels import LabelStore
+from wa_hls4ml_ingest.pipeline.reconstruct import reconstruct_registry
+from wa_hls4ml_ingest.pipeline.registry import Registry
 
 
 def _make_project(root: Path, name: str = "kernel") -> Path:
@@ -29,6 +29,17 @@ def _make_project(root: Path, name: str = "kernel") -> Path:
     (project / "hls4ml_config.yml").write_text("ProjectName: kernel\n")
     (project / "vitis_hls.log").write_text("large disposable output\n")
     return project
+
+
+def _complete_label() -> dict[str, float]:
+    return {
+        "lut": 1.0,
+        "ff": 2.0,
+        "dsp": 3.0,
+        "bram": 4.0,
+        "cycles_max": 5.0,
+        "interval_max": 6.0,
+    }
 
 
 class SourceRetentionTests(unittest.TestCase):
@@ -123,15 +134,15 @@ class SourceRetentionTests(unittest.TestCase):
 
             with (
                 patch(
-                    "hls4ml_pipeline.pipeline.processor.download_archive",
+                    "wa_hls4ml_ingest.pipeline.processor.download_archive",
                     side_effect=AssertionError("download must not run"),
                 ),
                 patch(
-                    "hls4ml_pipeline.pipeline.processor.compile_project_to_ll",
+                    "wa_hls4ml_ingest.pipeline.processor.compile_project_to_ll",
                     side_effect=fake_compile,
                 ),
                 patch(
-                    "hls4ml_pipeline.pipeline.processor.graph_project",
+                    "wa_hls4ml_ingest.pipeline.processor.graph_project",
                     side_effect=fake_graph,
                 ),
             ):
@@ -173,7 +184,7 @@ class SourceRetentionTests(unittest.TestCase):
             project = _make_project(root / "extracted")
 
             with patch(
-                "hls4ml_pipeline.pipeline.processor._process_project_artifacts",
+                "wa_hls4ml_ingest.pipeline.processor._process_project_artifacts",
                 side_effect=AssertionError("unlabeled project must not be processed"),
             ):
                 result = _process_projects(
@@ -234,15 +245,15 @@ class SourceRetentionTests(unittest.TestCase):
                 }
 
             labels = LabelStore.from_dict(
-                {project.name: {"lut": 1.0} for project in projects}
+                {project.name: _complete_label() for project in projects}
             )
             with (
                 patch(
-                    "hls4ml_pipeline.pipeline.processor._resolve_project_dir",
+                    "wa_hls4ml_ingest.pipeline.processor._resolve_project_dir",
                     side_effect=fake_resolve,
                 ),
                 patch(
-                    "hls4ml_pipeline.pipeline.processor._process_project_artifacts",
+                    "wa_hls4ml_ingest.pipeline.processor._process_project_artifacts",
                     side_effect=fake_process,
                 ),
             ):
@@ -319,7 +330,7 @@ class SourceRetentionTests(unittest.TestCase):
                 record = registry.get_project("3layer", 1, project.name)
                 self.assertEqual(record["status"], "READY")
                 graph = json.loads(Path(record["graph_path"]).read_text())
-                self.assertEqual(graph["labels"], {"lut": 1.0})
+                self.assertEqual(graph["labels"], _complete_label())
 
 
 if __name__ == "__main__":

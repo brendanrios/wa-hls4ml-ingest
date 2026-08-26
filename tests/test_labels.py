@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from hls4ml_pipeline.pipeline.labels import LabelStore
+from wa_hls4ml_ingest.pipeline.labels import LabelStore
 
 
 class LabelStoreTests(unittest.TestCase):

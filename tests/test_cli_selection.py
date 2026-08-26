@@ -2,14 +2,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from hls4ml_pipeline.cli.cli import (
+from wa_hls4ml_ingest.cli.cli import (
     find_label_jsons,
     parse_types,
     resolve_archives,
 )
-from hls4ml_pipeline.pipeline.config import Config
-from hls4ml_pipeline.pipeline.force import ForceOptions
-from hls4ml_pipeline.pipeline.registry import KERNEL_TYPES, Registry
+from wa_hls4ml_ingest.pipeline.config import Config
+from wa_hls4ml_ingest.pipeline.force import ForceOptions
+from wa_hls4ml_ingest.pipeline.registry import KERNEL_TYPES, Registry
 
 
 class CliSelectionTests(unittest.TestCase):

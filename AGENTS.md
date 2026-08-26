@@ -1,47 +1,30 @@
-# hls4ml_pipeline
+# wa-hls4ml-ingest agent guide
 
-## Purpose and boundary
+## Scope
 
-This is the operational data pipeline for the `wa-hls4ml` benchmark: download an
-archive, extract projects, emit LLVM IR, convert it to CDFG JSON, attach labels,
-and record progress. It owns the production of `../data/{cache,ll,graphs,manifests,registry.json}`.
-`ll-hls4ml` owns model exploration, tensorization, training, and evaluation.
+This repository owns only wa-hls4ml acquisition and dataset state: archive
+download/extraction, minimal retained snapshots, labels, manifests, registry,
+and orchestration. Backend compilation and graph semantics belong in the sibling
+`../hls-ir-graph` repository. Modeling belongs in `../hls-surrogate-lab`.
 
-This is exploratory thesis software. Prefer a clear, local implementation that
-makes the next experiment easier. Do not introduce a large framework, generalized
-abstraction, or broad test suite unless the immediate task needs it.
+Start with `pipeline/{config,processor,downloader,model_ir,registry}.py`. The
+`compiler.py` and `grapher.py` files are intentionally thin registry adapters to
+`hls_ir_graph`; do not rebuild frontend logic here.
 
-## Start here
+## Safety
 
-- `src/hls4ml_pipeline/cli/cli.py`: CLI argument parsing and command dispatch.
-- `src/hls4ml_pipeline/pipeline/config.py`: all path and external-tool settings.
-- `src/hls4ml_pipeline/pipeline/processor.py`: per-archive orchestration.
-- `src/hls4ml_pipeline/pipeline/registry.py`: JSON-backed processing state.
-- `src/hls4ml_pipeline/pipeline/{downloader,compiler,grapher,labels}.py`: one pipeline stage each.
-- `src/hls4ml_pipeline/pipeline/{manifest,purge,reconstruct,force}.py`: dataset selection, storage cleanup, recovery, and forced reruns.
-- `config.json`: local runtime configuration; check it before diagnosing tool/path behavior.
+- Treat configured `data_dir` as stateful research data. Never run broad fetch,
+  reconstruct, retry, purge, or regeneration commands for validation.
+- Do not modify existing retained projects to add model bundles. The bundle
+  policy applies when a project is newly extracted from a downloaded archive.
+- Tests must use temporary directories and standard-library `unittest` through
+  the `pipeline-env` Conda environment.
+- Keep registry transitions consistent with filesystem effects and preserve
+  legacy snapshots that contain only `firmware/` plus `hls4ml_config.yml`.
 
-## Working rules
+## Artifact handoff
 
-- Treat `data_dir` (normally `./data`) as large and stateful. Do not recursively
-  search or read `data/`, tarballs, extracted projects, `.ll`, graph JSON, tensors,
-  or registry/manifests unless the task specifically requires a targeted file.
-- Never run `fetch`, `retry`, `reconstruct`, or `purge` across broad archive ranges
-  merely for validation. They can download data, consume significant compute/disk,
-  mutate registry state, or delete cache. Confirm the exact type/archive/level first.
-- Keep registry transitions and filesystem effects consistent. A pipeline-stage
-  change should be reviewed alongside `registry.py`, `processor.py`, and any
-  relevant force/recovery logic.
-- External compiler and ProGraML paths belong in configuration, not scattered
-  through pipeline logic. The configured ProGraML binaries may live under
-  `../ir_parsing`; inspect that third-party tree only when explicitly needed.
-- Use narrow commands for manual checks, e.g. `python -m hls4ml_pipeline status`.
-  There is currently no established automated test suite; add focused tests only
-  when they materially protect the change.
-
-## CLI map
-
-`python -m hls4ml_pipeline` provides `fetch`, `purge`, `manifest`, `status`,
-`retry`, and registry reconstruction. See `README.md` and CLI help for exact
-arguments. Labels are JSON inputs despite older README examples that may mention
-CSV; rely on `cli.py` for current behavior.
+The dataset layout supplies written project source, explicit LLVM/directive
+paths, labels, and output graph paths to `hls-ir-graph`. `hls-surrogate-lab`
+consumes frozen manifests and graph JSON; it must not depend on this package's
+internal registry implementation.

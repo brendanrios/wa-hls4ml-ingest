@@ -1,9 +1,11 @@
 {
   "data_dir": "./data",
+  "backend": "vitis",
 
   "vitis_root": "/opt/Xilinx/2025.2/Vitis",
   "vitis_clang_binary": "/opt/Xilinx/2025.2/lnx64/tools/clang-16/bin/clang",
   "vitis_target": "fpga64-xilinx-linux-gnu",
+  "bambu_clang_binary": "clang-16",
   "llvm_canonicalization_passes": "sroa,mem2reg",
   "enrich_natural_loops": false,
   "hls_source_file": "firmware/myproject.cpp",
@@ -17,5 +19,6 @@
   "num_workers": 8,
   "delete_tarballs_after_extract": true,
   "delete_source_after_compile": true,
-  "delete_ll_after_graph": false
+  "delete_ll_after_graph": false,
+  "retain_model_ir": true
 }

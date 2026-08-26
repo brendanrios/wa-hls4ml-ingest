@@ -2,9 +2,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from hls4ml_pipeline.pipeline.config import Config
-from hls4ml_pipeline.pipeline.downloader import download_archive
-from hls4ml_pipeline.pipeline.registry import Registry
+from wa_hls4ml_ingest.pipeline.config import Config
+from wa_hls4ml_ingest.pipeline.downloader import download_archive
+from wa_hls4ml_ingest.pipeline.registry import Registry
 
 
 class DownloaderStateTests(unittest.TestCase):

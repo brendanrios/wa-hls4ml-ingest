@@ -17,7 +17,7 @@ import sys
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from hls4ml_pipeline.pipeline.pragmas import read_vitis_pragma_dump  # noqa: E402
+from hls_ir_graph.graph.pragmas import read_vitis_pragma_dump  # noqa: E402
 
 
 NODE_INSTRUCTION = 0

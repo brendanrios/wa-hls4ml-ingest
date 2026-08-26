@@ -12,12 +12,12 @@ Commands:
   retry     — reprocess FAILED projects
 
 Usage examples:
-  python -m hls4ml_pipeline fetch --type 2layer --archives 1-5
-  python -m hls4ml_pipeline fetch --type conv1d --archives 1,3,7
-  python -m hls4ml_pipeline purge --type 2layer --archives 1-5 --level cache
-  python -m hls4ml_pipeline manifest --output data/manifests/v1.json
-  python -m hls4ml_pipeline status
-  python -m hls4ml_pipeline retry --type 2layer
+  python -m wa_hls4ml_ingest fetch --type 2layer --archives 1-5
+  python -m wa_hls4ml_ingest fetch --type conv1d --archives 1,3,7
+  python -m wa_hls4ml_ingest purge --type 2layer --archives 1-5 --level cache
+  python -m wa_hls4ml_ingest manifest --output data/manifests/v1.json
+  python -m wa_hls4ml_ingest status
+  python -m wa_hls4ml_ingest retry --type 2layer
 """
 
 import argparse
@@ -318,7 +318,7 @@ def cmd_retry(args, cfg: Config, registry: Registry):
 
 def main():
     parser = argparse.ArgumentParser(
-        prog="hls4ml_pipeline",
+        prog="wa_hls4ml_ingest",
         description="HLS4ML preprocessing pipeline manager",
     )
     parser.add_argument(

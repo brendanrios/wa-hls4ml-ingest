@@ -10,12 +10,14 @@ from pathlib import Path
 @dataclass
 class Config:
     data_dir: str = "./data"
+    backend: str = "vitis"
 
     # Vitis HLS compilation and LLVM 16 normalization.
     vitis_root: str = "/opt/Xilinx/2025.2/Vitis"
     vitis_clang_binary: str = "/opt/Xilinx/2025.2/lnx64/tools/clang-16/bin/clang"
     vitis_target: str = "fpga64-xilinx-linux-gnu"
     vitis_timeout_seconds: int = 360
+    bambu_clang_binary: str = "clang-16"
 
     # ProGraML LLVM 16 binaries.
     programl_binary: str = "/home/brend/projects/ir_parsing/ProGraML/bazel-bin/programl/bin/llvm2graph-16"
@@ -30,6 +32,7 @@ class Config:
     delete_tarballs_after_extract: bool = True
     delete_source_after_compile: bool = True
     delete_ll_after_graph: bool = False
+    retain_model_ir: bool = True
 
     @property
     def registry_path(self) -> Path:
@@ -110,3 +113,23 @@ class Config:
             self.manifests_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
+
+    def preprocessing_config(self):
+        """Translate dataset configuration to the standalone core contract."""
+
+        from hls_ir_graph.config import BambuConfig, PreprocessConfig, ProgramlConfig, VitisConfig
+
+        return PreprocessConfig(
+            source_file=self.hls_source_file,
+            compiler_timeout_seconds=self.vitis_timeout_seconds,
+            programl=ProgramlConfig(
+                llvm2graph=self.programl_binary,
+                graph2json=self.programl_to_json_binary,
+            ),
+            vitis=VitisConfig(
+                root=self.vitis_root,
+                clang=self.vitis_clang_binary,
+                target=self.vitis_target,
+            ),
+            bambu=BambuConfig(clang=self.bambu_clang_binary),
+        )

@@ -1,9 +1,13 @@
 [project]
-name = "hls4ml_pipeline"
+name = "wa-hls4ml-ingest"
 version = "0.1.0"
-description = "Recoverable wa-hls4ml download, LLVM, graph, and labeling pipeline"
+description = "Recoverable wa-hls4ml dataset acquisition, labeling, and artifact registry"
 readme = "README.md"
 requires-python = ">=3.10"
+
+dependencies = [
+  "hls-ir-graph @ git+https://github.com/brios-polimi/hls-ir-graph.git@main",
+]
 
 [build-system]
 requires = ["setuptools>=61"]

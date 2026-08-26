@@ -380,6 +380,7 @@ def _process_projects(
                             project_ref,
                             cfg.source_path_for(type_, n, project_name),
                             force=force.extract_inner,
+                            retain_model_ir=cfg.retain_model_ir,
                         )
                         kernel_name = kernel_name or archive_kernel
                     else:

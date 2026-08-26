@@ -19,14 +19,15 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable
 
-from hls4ml_pipeline.cli.cli import find_label_jsons
-from hls4ml_pipeline.pipeline import compiler, pragma_values, pragmas
-from hls4ml_pipeline.pipeline.compiler import compile_project_to_ll
-from hls4ml_pipeline.pipeline.config import Config
-from hls4ml_pipeline.pipeline.downloader import extract_inner_archive
-from hls4ml_pipeline.pipeline.labels import LabelStore, attach_label_to_graph
-from hls4ml_pipeline.pipeline.processor import _retain_project_source
-from hls4ml_pipeline.pipeline.registry import Registry
+from wa_hls4ml_ingest.cli.cli import find_label_jsons
+from hls_ir_graph.frontends import vitis as vitis_frontend
+from hls_ir_graph.graph import pragma_values, pragmas
+from wa_hls4ml_ingest.pipeline.compiler import compile_project_to_ll
+from wa_hls4ml_ingest.pipeline.config import Config
+from wa_hls4ml_ingest.pipeline.downloader import extract_inner_archive
+from wa_hls4ml_ingest.pipeline.labels import LabelStore, attach_label_to_graph
+from wa_hls4ml_ingest.pipeline.processor import _retain_project_source
+from wa_hls4ml_ingest.pipeline.registry import Registry
 
 
 TOP_LEVEL_STAGES = (
@@ -260,8 +261,8 @@ def _instrument(
 ) -> tuple[list[tuple[object, str, object]], object]:
     replacements: list[tuple[object, str, object]] = []
     targets = (
-        (compiler, "_collapse_static_initializers", "compile_collapse_initializers"),
-        (compiler, "_strip_nonsemantic_metadata", "compile_strip_metadata"),
+        (vitis_frontend, "collapse_static_initializers", "compile_collapse_initializers"),
+        (vitis_frontend, "strip_nonsemantic_metadata", "compile_strip_metadata"),
         (pragmas, "read_vitis_pragma_dump", "pragma_read_dump"),
         (pragmas, "_load_graph_json", "graph_json_load"),
         (pragmas, "_dump_graph_json", "graph_json_dump"),
@@ -288,9 +289,9 @@ def _instrument(
         replacements.append((module, name, original))
         setattr(module, name, _timed(timing_name, original, timings, calls))
 
-    original_run = compiler._run
+    original_run = vitis_frontend.run_command
 
-    def timed_compiler_run(cmd, *, stage, cwd, env, timeout):
+    def timed_compiler_run(cmd, *, stage, cwd, env=None, timeout):
         started = time.perf_counter()
         try:
             return original_run(
@@ -304,7 +305,7 @@ def _instrument(
             )
             timings[key] = timings.get(key, 0.0) + time.perf_counter() - started
 
-    compiler._run = timed_compiler_run
+    vitis_frontend.run_command = timed_compiler_run
     return replacements, original_run
 
 
@@ -312,7 +313,7 @@ def _restore_instrumentation(
     replacements: list[tuple[object, str, object]],
     original_run,
 ) -> None:
-    compiler._run = original_run
+    vitis_frontend.run_command = original_run
     for module, name, original in replacements:
         setattr(module, name, original)
 
@@ -358,7 +359,7 @@ def benchmark_project(
     replacements, original_run = _instrument(timings, calls)
 
     try:
-        with tempfile.TemporaryDirectory(prefix="hls4ml-pipeline-benchmark-") as temp:
+        with tempfile.TemporaryDirectory(prefix="wa-hls4ml-ingest-benchmark-") as temp:
             cfg_values = {
                 name: getattr(source_cfg, name)
                 for name in source_cfg.__dataclass_fields__
@@ -431,7 +432,7 @@ def benchmark_project(
                 cfg.pragma_dump_path_for(type_, archive, project_name),
                 llvm_path=ll_path,
                 project_dir=retained,
-                cfg=cfg,
+                cfg=cfg.preprocessing_config(),
                 label=label if merge_label else None,
             )
             timings["pragma_injection_total"] = time.perf_counter() - started

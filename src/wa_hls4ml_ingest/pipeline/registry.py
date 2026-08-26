@@ -234,5 +234,5 @@ class RegistryCorruptedError(RuntimeError):
         self.cause = cause
         super().__init__(
             f"Registry at {path} is corrupted ({cause}). "
-            f"Recover with: python -m hls4ml_pipeline reconstruct-registry"
+            f"Recover with: python -m wa_hls4ml_ingest reconstruct-registry"
         )

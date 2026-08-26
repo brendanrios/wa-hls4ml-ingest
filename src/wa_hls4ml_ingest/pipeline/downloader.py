@@ -15,6 +15,7 @@ import urllib.request
 from pathlib import Path
 
 from .config import Config
+from .model_ir import is_model_member, store_model_stream, write_manifest
 from .registry import Registry
 
 
@@ -171,13 +172,14 @@ def extract_inner_source(
     inner_tarball: Path,
     destination: Path,
     force: bool = False,
+    retain_model_ir: bool = False,
 ) -> tuple[Path, str | None]:
     """Stream only the source files required by the pipeline from an inner archive.
 
     wa-hls4ml project archives can contain gigabytes of synthesis output even
-    though later processing needs only ``firmware/`` and
-    ``hls4ml_config.yml``. Generated archives group those entries together near
-    the beginning, so extraction stops at the first later member.
+    though compilation needs only ``firmware/`` and ``hls4ml_config.yml``.
+    Future downloads additionally retain one compressed, checksummed serialized
+    model so the snapshot can regenerate the hls4ml project independently.
     """
 
     destination = destination.resolve()
@@ -192,6 +194,7 @@ def extract_inner_source(
     root_name: str | None = None
     firmware_seen = False
     config_seen = False
+    model_record: dict | None = None
 
     try:
         with tarfile.open(inner_tarball, "r|gz") as tar:
@@ -219,11 +222,37 @@ def extract_inner_source(
                 relative = parts[1:]
                 is_firmware = bool(relative) and relative[0] == "firmware"
                 is_config = relative == ("hls4ml_config.yml",)
-                selected = is_firmware or is_config
+                is_model = retain_model_ir and is_model_member(relative)
+                is_text_weight = (
+                    len(relative) >= 3
+                    and relative[:2] == ("firmware", "weights")
+                    and Path(relative[-1]).suffix.lower() == ".txt"
+                )
+                selected = (
+                    is_firmware and (not retain_model_ir or not is_text_weight)
+                ) or is_config or is_model
 
-                if firmware_seen and config_seen and not selected:
+                complete = firmware_seen and config_seen and (
+                    model_record is not None or not retain_model_ir
+                )
+                outside_retained_regions = not (is_firmware or is_config or is_model)
+                if complete and outside_retained_regions:
                     break
                 if not selected:
+                    continue
+
+                if is_model:
+                    if model_record is not None:
+                        raise ValueError(
+                            f"Multiple supported root model files in {inner_tarball.name}"
+                        )
+                    source = tar.extractfile(member)
+                    if source is None:
+                        raise RuntimeError(
+                            f"Could not read {member.name} from {inner_tarball.name}"
+                        )
+                    with source:
+                        model_record = store_model_stream(source, staging, relative[0])
                     continue
 
                 target = staging.joinpath(*relative)
@@ -249,6 +278,12 @@ def extract_inner_source(
                 config_seen = config_seen or is_config
 
         _validate_inner_source(staging)
+        if retain_model_ir:
+            if model_record is None:
+                raise FileNotFoundError(
+                    f"No supported serialized model found in {inner_tarball.name}"
+                )
+            write_manifest(staging, model_record)
         if destination.exists():
             shutil.rmtree(destination)
         staging.replace(destination)
