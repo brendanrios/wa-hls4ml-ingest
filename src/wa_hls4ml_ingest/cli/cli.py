@@ -2,7 +2,7 @@
 """
 cli.py
 ------
-Command-line interface for the HLS4ML preprocessing pipeline.
+Command-line interface for wa-hls4ml dataset ingestion.
 
 Commands:
   fetch     — download, compile, and graph one or more archives
@@ -318,8 +318,8 @@ def cmd_retry(args, cfg: Config, registry: Registry):
 
 def main():
     parser = argparse.ArgumentParser(
-        prog="wa_hls4ml_ingest",
-        description="HLS4ML preprocessing pipeline manager",
+        prog="wa-hls4ml-ingest",
+        description="wa-hls4ml dataset ingestion and registry manager",
     )
     parser.add_argument(
         "--config", default="config.json",
