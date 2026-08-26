@@ -32,3 +32,7 @@ Backend additions should be implemented in `hls-ir-graph`; dataset variants
 select them through `Config.backend`. Dataset-specific filtering or metadata
 belongs here. Graph augmentation and learning-time transformations belong in
 `hls-surrogate-lab`, while compiler/IR augmentation belongs in `hls-ir-graph`.
+
+After authenticating GitHub CLI, `scripts/migrate_github_repositories.sh`
+idempotently renames the two existing repositories, creates `hls-ir-graph` with
+matching visibility, and pushes all three local `main` branches.
