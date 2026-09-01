@@ -143,7 +143,10 @@ def process_bambu_source_archive(
         raise FileNotFoundError(f"No retained source projects for {type_}/archive_{n}")
     if not registry.archive_exists(type_, n):
         registry.register_archive(type_, n)
+    if output_cfg.bambu_num_workers < 1:
+        raise ValueError("bambu_num_workers must be at least 1")
     ready = failed = skipped = 0
+    tasks = []
     for vitis_project in projects:
         name = vitis_project.name
         if not registry.get_project(type_, n, name):
@@ -155,14 +158,22 @@ def process_bambu_source_archive(
                 and Path(rec.get("bambu_report", "")).is_file()):
             skipped += 1
             continue
-        task = {
+        tasks.append({
             "cfg": output_cfg, "name": name, "vitis_project": str(vitis_project),
             "bambu_project": str(bambu_project), "work_dir": str(work_dir),
             "force_reconstruct": force_reconstruct,
             "force_synthesis": force_synthesis,
-        }
+        })
+
+    def record_result(task: dict, result: dict | None = None, exc: Exception | None = None):
+        nonlocal ready, failed
+        name = task["name"]
+        if exc is not None:
+            registry.update_project(type_, n, name, status="FAILED", error=str(exc)[-1000:])
+            failed += 1
+            print(f"  {name[:8]} | failed | {str(exc)[:500]}")
+            return
         try:
-            result = _source_synthesis_worker(task)
             labels_path = output_cfg.labels_path_for(type_, n, name)
             labels_path.parent.mkdir(parents=True, exist_ok=True)
             labels_path.write_text(json.dumps(result["label"], indent=2) + "\n")
@@ -178,6 +189,22 @@ def process_bambu_source_archive(
             registry.update_project(type_, n, name, status="FAILED", error=str(exc)[-1000:])
             failed += 1
             print(f"  {name[:8]} | failed | {str(exc)[:500]}")
+
+    if output_cfg.bambu_num_workers == 1:
+        for task in tasks:
+            try:
+                record_result(task, _source_synthesis_worker(task))
+            except Exception as exc:
+                record_result(task, exc=exc)
+    else:
+        with ProcessPoolExecutor(max_workers=output_cfg.bambu_num_workers) as pool:
+            futures = {pool.submit(_source_synthesis_worker, task): task for task in tasks}
+            for future in as_completed(futures):
+                task = futures[future]
+                try:
+                    record_result(task, future.result())
+                except Exception as exc:
+                    record_result(task, exc=exc)
     registry.update_archive(type_, n, status="READY" if not failed else "FAILED")
     return {"total": len(projects), "ready": ready, "failed": failed, "skipped": skipped}
 
