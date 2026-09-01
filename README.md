@@ -34,6 +34,48 @@ python -m wa_hls4ml_ingest status --list-manifests
 python -m wa_hls4ml_ingest manifest --output data/manifests/v1.json --types 2layer
 ```
 
+## Recovered Bambu dataset
+
+Set `bambu_data_dir` to a separate, non-nested data root and
+`bambu_hls4ml_root` to the checkout containing the hls4ml Bambu backend. If
+that checkout needs a different Python environment, set `bambu_python_binary`
+to that environment's interpreter. `bambu_binary` is resolved like
+`which bambu` and defaults to `bambu`. Because this AppImage's `commander`
+entry loops when FUSE is unavailable, `bambu_use_extracted_binary` defaults to
+true. The first run extracts the AppImage under the Bambu cache; set it to
+false to use the AppImage wrapper directly, or set `bambu_extracted_root` to an
+existing extraction.
+
+```bash
+python -m wa_hls4ml_ingest bambu-fetch --type 2layer --archives 1
+```
+
+The command reads retained Vitis projects from
+`<data_dir>/source/<type>/archive_<n>/`, but writes all recovered projects,
+LLVM, graphs, synthesis reports, labels, registry state, and logs under
+`bambu_data_dir`, using the same `source/`, `ll/`, `graphs/`, `cache/`, and
+`manifests/` hierarchy. Labels parsed from `bambu_results.xml` are retained as
+`cache/synthesis/.../labels.json` and embedded in each graph JSON.
+
+Canonical latency and II target labels are accepted only from Bambu's
+post-logic `--evaluation` metrics. RTL simulation cycles and HLS schedule II
+may be retained under explicitly diagnostic names, but never populate the
+`cycles_*` or `interval_*` training-target keys. If post-logic evaluation does
+not report II, canonical II labels remain absent rather than inferred. The
+original hls4ml `Part` and `ClockPeriod` are carried into the recovered project
+and Bambu device mapping. Use
+`bambu_device_name` or `bambu_clock_period` only when an explicit server-side
+override is required. The U250 Vitis part is mapped to Bambu's
+`xcu250-2Lfigd2104` device name. RTL simulation uses Verilator by default; set
+`bambu_simulator` to `XSIM` only when the Vivado environment is known to be
+available.
+
+Runs are resumable. Completed projects are skipped, partial artifacts are
+reused, and failed projects retain their reconstruction/Bambu logs. The default
+is one synthesis worker; raise `bambu_num_workers` deliberately on a server.
+Use `--force-resynthesis`, `--force-regraph`, `--force-recompile`, or
+`--force-reconstruct` to restart at a particular stage.
+
 Materialize a future self-contained snapshot for hls4ml regeneration without
 changing the retained copy:
 

@@ -6,6 +6,7 @@ Command-line interface for wa-hls4ml dataset ingestion.
 
 Commands:
   fetch     — download, compile, and graph one or more archives
+  bambu-fetch — recover Bambu projects, graph, synthesize, and label them
   purge     — delete local files to free space
   manifest  — generate a frozen training manifest from READY projects
   status    — print registry summary
@@ -33,6 +34,12 @@ from ..pipeline.manifest import generate_manifest, manifest_info, load_manifest
 from ..pipeline.labels import LabelStore
 from ..pipeline.force import ForceOptions
 from ..pipeline.reconstruct import reconstruct_registry
+from ..pipeline.bambu_processor import (
+    BambuForce,
+    discover_vitis_archives,
+    process_bambu_archive,
+    validate_bambu_environment,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -213,6 +220,45 @@ def cmd_fetch(args, cfg: Config, registry: Registry):
     print(f"{'='*60}")
 
 
+def cmd_bambu_fetch(args, source_cfg: Config, output_cfg: Config, registry: Registry):
+    """Build the independent Bambu dataset from retained Vitis snapshots."""
+
+    validate_bambu_environment(output_cfg)
+    types = parse_types(args.type)
+    if args.force:
+        force = BambuForce.all()
+    elif args.force_reconstruct:
+        force = BambuForce.all()
+    elif args.force_recompile:
+        force = BambuForce(compile=True, graph=True, synthesis=True)
+    else:
+        force = BambuForce(
+            graph=args.force_regraph,
+            synthesis=args.force_resynthesis,
+        )
+
+    totals = {"total": 0, "ready": 0, "failed": 0, "skipped": 0}
+    for type_ in types:
+        archives = (
+            discover_vitis_archives(type_, source_cfg)
+            if args.archives.lower() == "all"
+            else parse_archives(args.archives)
+        )
+        if not archives:
+            raise FileNotFoundError(
+                f"No retained Vitis source archives found for {type_}"
+            )
+        print(f"Selected Bambu source archives: {type_}={','.join(map(str, archives))}")
+        for n in archives:
+            print(f"\nProcessing Bambu archive: {type_}/archive_{n}")
+            summary = process_bambu_archive(
+                type_, n, source_cfg, output_cfg, registry, force
+            )
+            for key in totals:
+                totals[key] += summary[key]
+    print(f"\nBAMBU FETCH COMPLETE: {totals}")
+
+
 def cmd_purge(args, cfg: Config, registry: Registry):
     types = parse_types(args.type)
 
@@ -380,6 +426,40 @@ def main():
         help="Re-attach synthesis labels to existing graphs",
     )
 
+    # --- bambu-fetch ---
+    p_bambu = subparsers.add_parser(
+        "bambu-fetch",
+        help="Recover Bambu projects from retained Vitis projects and process them",
+        description=(
+            "Write recovered Bambu hls4ml projects under bambu_data_dir, emit "
+            "LLVM/graphs with the Bambu frontend, run full Bambu synthesis, "
+            "and attach report-derived labels. The Vitis data root is read-only."
+        ),
+    )
+    p_bambu.add_argument(
+        "--type", required=True, nargs="+", choices=[*KERNEL_TYPES, "all"]
+    )
+    p_bambu.add_argument(
+        "--archives", required=True,
+        help="Archive numbers: '1', '1-10', '1,3,5', or 'all' retained sources",
+    )
+    p_bambu.add_argument("--force", action="store_true", help="Rebuild every stage")
+    p_bambu.add_argument(
+        "--force-reconstruct", action="store_true",
+        help="Rewrite projects and rebuild all downstream artifacts",
+    )
+    p_bambu.add_argument(
+        "--force-recompile", action="store_true",
+        help="Recompile LLVM and rebuild graphs and synthesis labels",
+    )
+    p_bambu.add_argument(
+        "--force-regraph", action="store_true", help="Rebuild graph JSON"
+    )
+    p_bambu.add_argument(
+        "--force-resynthesis", action="store_true",
+        help="Rerun Bambu synthesis and replace labels",
+    )
+
     # --- purge ---
     p_purge = subparsers.add_parser("purge", help="Delete local files to free space")
     p_purge.add_argument(
@@ -492,6 +572,17 @@ def main():
         cfg = Config()
 
     cfg.ensure_dirs()
+
+    if args.command == "bambu-fetch":
+        try:
+            output_cfg = cfg.for_bambu()
+            output_cfg.ensure_dirs()
+            registry = Registry(output_cfg.registry_path)
+        except (ValueError, RegistryCorruptedError) as exc:
+            print(f"[ERROR] {exc}")
+            sys.exit(1)
+        cmd_bambu_fetch(args, cfg, output_cfg, registry)
+        return
 
     # reconstruct-registry runs without loading the existing (possibly
     # corrupted) registry.
