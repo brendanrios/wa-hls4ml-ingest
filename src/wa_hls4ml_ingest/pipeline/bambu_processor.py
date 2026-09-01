@@ -15,6 +15,12 @@ from pathlib import Path
 from .bambu_synthesis import TIMING_LABEL_SCHEMA, run_bambu_synthesis
 from .compiler import compile_project_to_ll
 from .config import Config
+from .downloader import (
+    download_archive,
+    extract_outer_archive,
+    extract_inner_source,
+    list_inner_archives,
+)
 from .grapher import graph_project
 from .labels import attach_label_to_graph
 from .registry import Registry
@@ -32,7 +38,7 @@ class BambuForce:
         return cls(True, True, True, True)
 
 
-def validate_bambu_environment(cfg: Config) -> None:
+def validate_bambu_environment(cfg: Config, *, require_programl: bool = True) -> None:
     """Fail once, before scheduling hundreds of expensive project jobs."""
 
     required_dirs = {
@@ -50,13 +56,14 @@ def validate_bambu_environment(cfg: Config) -> None:
         resolved = shutil.which(value) if "/" not in value else value
         if not resolved or not Path(resolved).is_file() or not os.access(resolved, os.X_OK):
             raise FileNotFoundError(f"{name} is not executable: {value}")
-    for name, value in (
-        ("programl_binary", cfg.programl_binary),
-        ("programl_to_json_binary", cfg.programl_to_json_binary),
-    ):
-        resolved = shutil.which(value) if "/" not in value else value
-        if not resolved or not Path(resolved).is_file():
-            raise FileNotFoundError(f"{name} not found: {value}")
+    if require_programl:
+        for name, value in (
+            ("programl_binary", cfg.programl_binary),
+            ("programl_to_json_binary", cfg.programl_to_json_binary),
+        ):
+            resolved = shutil.which(value) if "/" not in value else value
+            if not resolved or not Path(resolved).is_file():
+                raise FileNotFoundError(f"{name} not found: {value}")
 
 
 def discover_vitis_archives(type_: str, cfg: Config) -> list[int]:
@@ -70,6 +77,109 @@ def discover_vitis_archives(type_: str, cfg: Config) -> list[int]:
         except ValueError:
             pass
     return archives
+
+
+def retain_vitis_sources(type_: str, n: int, cfg: Config, registry: Registry) -> list[Path]:
+    """Download/extract an archive and retain only regenerable project inputs."""
+    if not registry.archive_exists(type_, n):
+        registry.register_archive(type_, n)
+    download_archive(type_, n, cfg, registry)
+    extract_dir = extract_outer_archive(type_, n, cfg, registry)
+    refs = list_inner_archives(extract_dir)
+    if not refs:
+        raise FileNotFoundError(f"No project archives found under {extract_dir}")
+    retained = []
+    for ref in refs:
+        name = ref.name.removesuffix(".tar.gz")
+        registry.register_project(type_, n, name)
+        destination = cfg.source_path_for(type_, n, name)
+        project_dir, kernel_name = extract_inner_source(
+            ref, destination, retain_model_ir=True
+        )
+        registry.update_project(
+            type_, n, name, project_dir=str(project_dir.resolve()),
+            kernel_name=kernel_name, source_retained=True,
+        )
+        retained.append(project_dir.resolve())
+    registry.update_archive(type_, n, status="READY", extract_dir=None)
+    if cfg.delete_tarballs_after_extract:
+        shutil.rmtree(extract_dir, ignore_errors=True)
+    return retained
+
+
+def _source_synthesis_worker(task: dict) -> dict:
+    started = time.perf_counter()
+    cfg: Config = task["cfg"]
+    project_dir = _reconstruct_project(
+        Path(task["vitis_project"]), Path(task["bambu_project"]),
+        Path(task["work_dir"]), cfg, force=task["force_reconstruct"],
+    )
+    report_path, label = run_bambu_synthesis(
+        project_dir, Path(task["work_dir"]), cfg,
+        force=task["force_synthesis"],
+    )
+    return {
+        "name": task["name"], "project_dir": str(project_dir),
+        "report_path": str(report_path), "label": label,
+        "reproducibility_path": str(Path(task["work_dir"]) / "reproducibility.json"),
+        "elapsed_seconds": time.perf_counter() - started,
+    }
+
+
+def process_bambu_source_archive(
+    type_: str, n: int, source_cfg: Config, output_cfg: Config,
+    registry: Registry, *, force_reconstruct: bool = False,
+    force_synthesis: bool = False,
+) -> dict:
+    """Regenerate sources, Bambu projects, reports, and labels—without LLVM/graphs."""
+    if not discover_vitis_archives(type_, source_cfg):
+        retain_vitis_sources(type_, n, source_cfg, Registry(source_cfg.registry_path))
+    else:
+        archive_source = source_cfg.source_archive_dir_for(type_, n)
+        if not archive_source.is_dir() or not any(archive_source.iterdir()):
+            retain_vitis_sources(type_, n, source_cfg, Registry(source_cfg.registry_path))
+    projects = sorted(path for path in source_cfg.source_archive_dir_for(type_, n).iterdir() if path.is_dir())
+    if not projects:
+        raise FileNotFoundError(f"No retained source projects for {type_}/archive_{n}")
+    if not registry.archive_exists(type_, n):
+        registry.register_archive(type_, n)
+    ready = failed = skipped = 0
+    for vitis_project in projects:
+        name = vitis_project.name
+        if not registry.get_project(type_, n, name):
+            registry.register_project(type_, n, name)
+        work_dir = output_cfg.synthesis_dir / type_ / f"archive_{n}" / name
+        bambu_project = output_cfg.source_path_for(type_, n, name)
+        rec = registry.get_project(type_, n, name) or {}
+        if (rec.get("status") == "READY" and not force_reconstruct and not force_synthesis
+                and Path(rec.get("bambu_report", "")).is_file()):
+            skipped += 1
+            continue
+        task = {
+            "cfg": output_cfg, "name": name, "vitis_project": str(vitis_project),
+            "bambu_project": str(bambu_project), "work_dir": str(work_dir),
+            "force_reconstruct": force_reconstruct,
+            "force_synthesis": force_synthesis,
+        }
+        try:
+            result = _source_synthesis_worker(task)
+            labels_path = output_cfg.labels_path_for(type_, n, name)
+            labels_path.parent.mkdir(parents=True, exist_ok=True)
+            labels_path.write_text(json.dumps(result["label"], indent=2) + "\n")
+            registry.update_project(
+                type_, n, name, status="READY", project_dir=result["project_dir"],
+                label=result["label"], bambu_report=result["report_path"],
+                labels_path=str(labels_path), reproducibility_path=result["reproducibility_path"],
+                ll_path=None, graph_path=None, error=None,
+            )
+            ready += 1
+            print(f"  {name[:8]} | ready | {result['elapsed_seconds']:.1f}s")
+        except Exception as exc:
+            registry.update_project(type_, n, name, status="FAILED", error=str(exc)[-1000:])
+            failed += 1
+            print(f"  {name[:8]} | failed | {str(exc)[:500]}")
+    registry.update_archive(type_, n, status="READY" if not failed else "FAILED")
+    return {"total": len(projects), "ready": ready, "failed": failed, "skipped": skipped}
 
 
 def _valid_generated_project(path: Path) -> bool:

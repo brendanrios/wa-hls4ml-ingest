@@ -38,6 +38,7 @@ from ..pipeline.bambu_processor import (
     BambuForce,
     discover_vitis_archives,
     process_bambu_archive,
+    process_bambu_source_archive,
     validate_bambu_environment,
 )
 
@@ -259,6 +260,25 @@ def cmd_bambu_fetch(args, source_cfg: Config, output_cfg: Config, registry: Regi
     print(f"\nBAMBU FETCH COMPLETE: {totals}")
 
 
+def cmd_bambu_regenerate(args, source_cfg: Config, output_cfg: Config):
+    """Download retained sources, regenerate Bambu projects, and synthesize."""
+    validate_bambu_environment(output_cfg, require_programl=False)
+    types = parse_types(args.type)
+    totals = {"total": 0, "ready": 0, "failed": 0, "skipped": 0}
+    for type_ in types:
+        archives = parse_archives(args.archives)
+        for n in archives:
+            print(f"\nRegenerating Bambu dataset: {type_}/archive_{n}")
+            summary = process_bambu_source_archive(
+                type_, n, source_cfg, output_cfg, Registry(output_cfg.registry_path),
+                force_reconstruct=args.force_reconstruct,
+                force_synthesis=args.force_resynthesis,
+            )
+            for key in totals:
+                totals[key] += summary[key]
+    print(f"\nBAMBU REGENERATION COMPLETE: {totals}")
+
+
 def cmd_purge(args, cfg: Config, registry: Registry):
     types = parse_types(args.type)
 
@@ -460,6 +480,20 @@ def main():
         help="Rerun Bambu synthesis and replace labels",
     )
 
+    p_regen = subparsers.add_parser(
+        "bambu-regenerate",
+        help="Download sources, regenerate Bambu projects, and synthesize (no LLVM/graphs)",
+        description=(
+            "Download and retain the compact wa-hls4ml project sources, translate "
+            "them into Bambu projects, and run Bambu synthesis. This shortcut "
+            "does not invoke Vitis LLVM, ProGraML, or graph generation."
+        ),
+    )
+    p_regen.add_argument("--type", required=True, nargs="+", choices=[*KERNEL_TYPES, "all"])
+    p_regen.add_argument("--archives", required=True, help="Archive numbers, e.g. 1 or 1-5")
+    p_regen.add_argument("--force-reconstruct", action="store_true")
+    p_regen.add_argument("--force-resynthesis", action="store_true")
+
     # --- purge ---
     p_purge = subparsers.add_parser("purge", help="Delete local files to free space")
     p_purge.add_argument(
@@ -582,6 +616,16 @@ def main():
             print(f"[ERROR] {exc}")
             sys.exit(1)
         cmd_bambu_fetch(args, cfg, output_cfg, registry)
+        return
+
+    if args.command == "bambu-regenerate":
+        try:
+            output_cfg = cfg.for_bambu()
+            output_cfg.ensure_dirs()
+        except ValueError as exc:
+            print(f"[ERROR] {exc}")
+            sys.exit(1)
+        cmd_bambu_regenerate(args, cfg, output_cfg)
         return
 
     # reconstruct-registry runs without loading the existing (possibly

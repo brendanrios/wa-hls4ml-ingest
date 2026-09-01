@@ -36,6 +36,17 @@ python -m wa_hls4ml_ingest manifest --output data/manifests/v1.json --types 2lay
 
 ## Recovered Bambu dataset
 
+For the server-friendly dataset regeneration path, use `bambu-regenerate`.
+It downloads and retains the compact Vitis project inputs, translates each
+project to Bambu, and runs synthesis only. It does not invoke Vitis LLVM,
+ProGraML, or graph generation. The Bambu project source is under
+`bambu_data_dir/source/`; labels, the complete Bambu log, the report, and
+`reproducibility.json` are under the corresponding synthesis cache directory.
+
+```bash
+python -m wa_hls4ml_ingest bambu-regenerate --type 2layer --archives 1
+```
+
 Set `bambu_data_dir` to a separate, non-nested data root and
 `bambu_hls4ml_root` to the checkout containing the hls4ml Bambu backend. If
 that checkout needs a different Python environment, set `bambu_python_binary`

@@ -7,6 +7,7 @@ import os
 import shutil
 import signal
 import subprocess
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -248,6 +249,24 @@ def _resolve_bambu(binary: str, cfg: Config) -> Path:
     return direct.resolve()
 
 
+def _tool_version(executable: Path, environment: dict[str, str]) -> str | None:
+    """Return a bounded version string without making discovery fatal."""
+    try:
+        result = subprocess.run(
+            [str(executable), "--version"],
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    output = result.stdout.strip()
+    return output[:2000] if output else None
+
+
 def run_bambu_synthesis(
     project_dir: Path,
     work_dir: Path,
@@ -357,6 +376,29 @@ def run_bambu_synthesis(
             ) if path
         )))
 
+    metadata_path = work_dir / "reproducibility.json"
+    recovery = json.loads(recovery_path.read_text()) if recovery_path.is_file() else {}
+    metadata = {
+        "schema": "bambu_synthesis_reproducibility_v1",
+        "created_at_unix": time.time(),
+        "project_dir": str(project_dir),
+        "source": str(source),
+        "command": command,
+        "bambu_binary_requested": cfg.bambu_binary,
+        "bambu_binary_resolved": str(bambu),
+        "bambu_version": _tool_version(bambu, environment),
+        "simulator": cfg.bambu_simulator or None,
+        "device_name": recovery.get("bambu_device_name") or recovery.get("part"),
+        "clock_period": cfg.bambu_clock_period if cfg.bambu_clock_period is not None else recovery.get("clock_period"),
+        "synthesis_args": list(cfg.bambu_synthesis_args),
+        "environment": {
+            key: environment[key]
+            for key in ("BAMBU_HLS", "BAMBU_HLS_BACKEND_PATH", "PATH", "LD_LIBRARY_PATH")
+            if key in environment
+        },
+    }
+    metadata_path.write_text(json.dumps(metadata, indent=2) + "\n")
+
     with log_path.open("w") as log:
         log.write("command: " + " ".join(command) + "\n")
         log.flush()
@@ -395,6 +437,9 @@ def run_bambu_synthesis(
 
     label = parse_bambu_results(report)
     label["bambu_binary"] = str(bambu)
+    label["bambu_version"] = label.get("bambu_version") or metadata.get("bambu_version")
+    label["bambu_command"] = command
+    label["bambu_reproducibility"] = str(metadata_path)
     if recovery.get("part"):
         label["source_part"] = str(recovery["part"])
     label_path.write_text(json.dumps(label, indent=2) + "\n")
