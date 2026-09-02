@@ -208,6 +208,66 @@ class SourceRetentionTests(unittest.TestCase):
                 "INVALID",
             )
 
+    def test_already_retained_unlabeled_skip_does_not_rewrite_registry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cfg = Config(
+                data_dir=str(root / "data"),
+                num_workers=1,
+                delete_source_after_compile=True,
+            )
+            cfg.ensure_dirs()
+            registry = Registry(cfg.registry_path)
+            registry.register_archive("conv2d", 1)
+            retained = _retain_project_source(
+                "conv2d",
+                1,
+                "kernel",
+                _make_project(root / "extracted"),
+                cfg,
+            )
+            registry.register_project("conv2d", 1, "kernel")
+            registry.update_project(
+                "conv2d",
+                1,
+                "kernel",
+                project_dir=str(retained),
+                status="INVALID",
+            )
+            save_count = 0
+            real_save = registry._save
+
+            def counting_save():
+                nonlocal save_count
+                save_count += 1
+                return real_save()
+
+            with (
+                patch.object(registry, "_save", side_effect=counting_save),
+                patch(
+                    "wa_hls4ml_ingest.pipeline.processor._process_project_artifacts",
+                    side_effect=AssertionError(
+                        "unlabeled project must not be processed"
+                    ),
+                ),
+            ):
+                result = _process_projects(
+                    type_="conv2d",
+                    n=1,
+                    project_refs=[retained],
+                    start_stage="source",
+                    extract_dir=root / "extracted",
+                    output_dir=cfg.graphs_path_for("conv2d", 1),
+                    cfg=cfg,
+                    registry=registry,
+                    label_store=LabelStore.from_dict({}),
+                    force=ForceOptions(),
+                )
+
+            self.assertEqual(result["skipped"], 1)
+            self.assertEqual(save_count, 0)
+            self.assertTrue((retained / "firmware/myproject.cpp").is_file())
+
     def test_single_worker_processes_each_project_before_preparing_next(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

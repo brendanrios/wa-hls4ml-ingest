@@ -168,8 +168,11 @@ class Registry:
         with self._lock:
             if key not in self._data["projects"]:
                 raise KeyError(f"Project {key} not registered")
-            self._data["projects"][key].update(fields)
-            self._data["projects"][key]["updated_at"] = time.time()
+            rec = self._data["projects"][key]
+            if all(rec.get(field) == value for field, value in fields.items()):
+                return
+            rec.update(fields)
+            rec["updated_at"] = time.time()
             self._save()
 
     def get_project(self, type_: str, n: int, name: str) -> Optional[dict]:

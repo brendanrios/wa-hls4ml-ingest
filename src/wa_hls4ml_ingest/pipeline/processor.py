@@ -365,6 +365,42 @@ def _process_projects(
             )
 
             try:
+                if label_is_missing:
+                    if start_stage == "source":
+                        destination = cfg.source_path_for(
+                            type_, n, project_name
+                        ).resolve()
+                        if not _is_valid_retained_source(destination):
+                            if rec is None:
+                                registry.register_project(
+                                    type_, n, project_name
+                                )
+                                rec = registry.get_project(
+                                    type_, n, project_name
+                                )
+                            project_dir, kernel_name = _materialize_retained_source(
+                                type_=type_,
+                                n=n,
+                                project_name=project_name,
+                                project_ref=project_ref,
+                                rec=rec,
+                                extract_dir=extract_dir,
+                                cfg=cfg,
+                                force=force,
+                            )
+                            registry.update_project(
+                                type_,
+                                n,
+                                project_name,
+                                kernel_name=kernel_name,
+                                project_dir=str(project_dir),
+                                status="INVALID",
+                            )
+                    progress.log(f"{project_id} | skipped | no synthesis label")
+                    summary["skipped"] += 1
+                    progress.finish("skipped")
+                    continue
+
                 if rec is None:
                     registry.register_project(type_, n, project_name)
                     rec = registry.get_project(type_, n, project_name)
@@ -375,27 +411,16 @@ def _process_projects(
                     # Always retain a compact source snapshot. The setting only
                     # controls whether the full extracted source cache is purged
                     # after processing the archive.
-                    if project_ref.is_file():
-                        project_dir, archive_kernel = extract_inner_source(
-                            project_ref,
-                            cfg.source_path_for(type_, n, project_name),
-                            force=force.extract_inner,
-                            retain_model_ir=cfg.retain_model_ir,
-                        )
-                        kernel_name = kernel_name or archive_kernel
-                    else:
-                        project_dir = _resolve_project_dir(
-                            rec=rec,
-                            inner_tarball=project_ref,
-                            extract_dir=extract_dir,
-                            force=force,
-                        )
-                        kernel_name = kernel_name or project_dir.resolve().name
-                    if project_dir != cfg.source_path_for(type_, n, project_name).resolve():
-                        project_dir = _retain_project_source(
-                            type_, n, project_name, project_dir, cfg
-                        )
-                    project_dir = project_dir.resolve()
+                    project_dir, kernel_name = _materialize_retained_source(
+                        type_=type_,
+                        n=n,
+                        project_name=project_name,
+                        project_ref=project_ref,
+                        rec=rec,
+                        extract_dir=extract_dir,
+                        cfg=cfg,
+                        force=force,
+                    )
                     registry.update_project(
                         type_,
                         n,
@@ -405,15 +430,6 @@ def _process_projects(
                     )
                 elif rec and rec.get("project_dir"):
                     project_dir = Path(rec["project_dir"]).resolve()
-
-                if label_is_missing:
-                    registry.update_project(
-                        type_, n, project_name, status="INVALID"
-                    )
-                    progress.log(f"{project_id} | skipped | no synthesis label")
-                    summary["skipped"] += 1
-                    progress.finish("skipped")
-                    continue
 
                 if not _should_process_project(rec, force):
                     progress.log(f"{project_id} | skipped | already complete")
@@ -630,6 +646,51 @@ def _resolve_project_dir(
         dest_dir=projects_dir,
         force=False,
     )
+
+
+def _is_valid_retained_source(project_dir: Path) -> bool:
+    try:
+        _validate_retained_source(project_dir)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _materialize_retained_source(
+    *,
+    type_: str,
+    n: int,
+    project_name: str,
+    project_ref: Path,
+    rec: Optional[dict],
+    extract_dir: Path,
+    cfg: Config,
+    force: ForceOptions,
+) -> tuple[Path, Optional[str]]:
+    """Copy or reuse the compact snapshot used for compilation retries."""
+
+    kernel_name = rec.get("kernel_name") if rec else None
+    if project_ref.is_file():
+        project_dir, archive_kernel = extract_inner_source(
+            project_ref,
+            cfg.source_path_for(type_, n, project_name),
+            force=force.extract_inner,
+            retain_model_ir=cfg.retain_model_ir,
+        )
+        kernel_name = kernel_name or archive_kernel
+    else:
+        project_dir = _resolve_project_dir(
+            rec=rec,
+            inner_tarball=project_ref,
+            extract_dir=extract_dir,
+            force=force,
+        )
+        kernel_name = kernel_name or project_dir.resolve().name
+    if project_dir != cfg.source_path_for(type_, n, project_name).resolve():
+        project_dir = _retain_project_source(
+            type_, n, project_name, project_dir, cfg
+        )
+    return project_dir.resolve(), kernel_name
 
 
 def _retain_project_source(
