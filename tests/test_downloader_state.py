@@ -23,6 +23,15 @@ class DownloaderStateTests(unittest.TestCase):
             with self.assertRaisesRegex(FileNotFoundError, "--force-download"):
                 download_archive("2layer", 1, cfg, registry)
 
+    def test_downloads_can_be_disabled_by_configuration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cfg = Config(data_dir=temp, allow_downloads=False)
+            registry = Registry(Path(temp) / "registry.json")
+            registry.register_archive("2layer", 1)
+
+            with self.assertRaisesRegex(FileNotFoundError, "disabled"):
+                download_archive("2layer", 1, cfg, registry, force=True)
+
 
 if __name__ == "__main__":
     unittest.main()

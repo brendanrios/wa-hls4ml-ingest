@@ -57,6 +57,10 @@ def download_archive(
 
     url = cfg.archive_url(type_, n)
     dest = cfg.tarball_path_for(type_, n)
+    if not cfg.allow_downloads:
+        raise FileNotFoundError(
+            f"Downloads are disabled by configuration for {type_}/archive_{n}"
+        )
     dest.parent.mkdir(parents=True, exist_ok=True)
 
     print(f"  [download] {url}")

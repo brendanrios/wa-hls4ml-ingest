@@ -28,6 +28,13 @@ projects retain a compressed, checksummed root model artifact and omit redundant
 
 Edit `config.json`, then use the dataset CLI:
 
+Vitis ingestion defaults to `"retain_graph_full_text": false`: full instruction
+text is available during pragma placement and is stripped only from the final
+JSON. Set it to `true` when generating graphs intended for detailed visualization.
+The configured `llvm_canonicalization_passes` are applied after Vitis emission;
+the default `sroa,mem2reg` pipeline uses `llvm_opt_binary` and preserves the
+original FPGA target triple. Unknown configuration keys are rejected.
+
 ```bash
 python -m wa_hls4ml_ingest fetch --type 2layer --archives 1-5 --labels data/labels
 python -m wa_hls4ml_ingest status --list-manifests

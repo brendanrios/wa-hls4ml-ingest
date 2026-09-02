@@ -21,6 +21,10 @@ class Config:
     vitis_clang_binary: str = "/opt/Xilinx/2025.2/lnx64/tools/clang-16/bin/clang"
     vitis_target: str = "fpga64-xilinx-linux-gnu"
     vitis_timeout_seconds: int = 360
+    llvm_canonicalization_passes: str = "sroa,mem2reg"
+    llvm_opt_binary: str = "/usr/bin/opt-16"
+    llvm_analysis_triple: str = "x86_64-unknown-linux-gnu"
+    enrich_natural_loops: bool = False
     bambu_clang_binary: str = "clang-16"
     bambu_binary: str = "bambu"
     # AppImages recurse through their desktop ``commander`` entry when FUSE is
@@ -57,11 +61,15 @@ class Config:
         "https://huggingface.co/datasets/fastmachinelearning/"
         "wa-hls4ml-projects/resolve/main"
     )
+    allow_downloads: bool = True
     num_workers: int = 8
     delete_tarballs_after_extract: bool = True
     delete_source_after_compile: bool = True
     delete_ll_after_graph: bool = False
     retain_model_ir: bool = True
+    # Full Vitis runs optimize graph storage; standalone hls-ir-graph keeps
+    # visualization text unless explicitly configured otherwise.
+    retain_graph_full_text: bool = False
 
     @property
     def registry_path(self) -> Path:
@@ -143,7 +151,10 @@ class Config:
     def from_file(cls, path: str | Path) -> "Config":
         data = json.loads(Path(path).read_text())
         known = cls.__dataclass_fields__
-        return cls(**{key: value for key, value in data.items() if key in known})
+        unknown = set(data) - set(known)
+        if unknown:
+            raise ValueError(f"Unknown configuration keys: {sorted(unknown)}")
+        return cls(**data)
 
     def ensure_dirs(self) -> None:
         for path in (
@@ -180,6 +191,23 @@ class Config:
 
         from hls_ir_graph.config import BambuConfig, PreprocessConfig, ProgramlConfig, VitisConfig
 
+        if self.enrich_natural_loops:
+            raise ValueError(
+                "enrich_natural_loops=true is unsupported by the current graph schema"
+            )
+        transforms = []
+        if self.backend == "vitis" and self.llvm_canonicalization_passes.strip():
+            transforms.append(
+                {
+                    "name": "llvm_opt",
+                    "options": {
+                        "passes": self.llvm_canonicalization_passes,
+                        "binary": self.llvm_opt_binary,
+                        "analysis_triple": self.llvm_analysis_triple,
+                        "timeout_seconds": self.vitis_timeout_seconds,
+                    },
+                }
+            )
         return PreprocessConfig(
             source_file=self.hls_source_file,
             compiler_timeout_seconds=(
@@ -197,4 +225,6 @@ class Config:
                 target=self.vitis_target,
             ),
             bambu=BambuConfig(clang=self.bambu_clang_binary),
+            ir_transforms=transforms,
+            retain_full_text=self.retain_graph_full_text,
         )
