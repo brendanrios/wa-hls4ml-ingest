@@ -5,7 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from hls_ir_graph import graph_llvm
-from hls_ir_graph.graph.programl import graph_via_binary as _core_graph_via_binary
 
 from .config import Config
 from .registry import Registry
@@ -41,9 +40,3 @@ def graph_project(
         type_, n, project_name, status="GRAPHED", graph_path=str(graph_path)
     )
     return graph_path
-
-
-def _graph_via_binary(ll_path: Path, graph_path: Path, cfg: Config) -> None:
-    """Compatibility hook retained for local benchmark scripts."""
-
-    _core_graph_via_binary(ll_path, graph_path, cfg.preprocessing_config().programl)
