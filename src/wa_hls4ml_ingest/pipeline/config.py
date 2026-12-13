@@ -32,8 +32,8 @@ class Config:
     # to retain the normal AppImage invocation.
     bambu_use_extracted_binary: bool = True
     bambu_extracted_root: str = ""
-    bambu_hls4ml_root: str = "/home/brend/hls4ml-dev/hls4ml-bambu/hls4ml"
-    bambu_python_binary: str = "/home/brend/anaconda3/envs/bambu-env/bin/python"
+    bambu_hls4ml_root: str = ""
+    bambu_python_binary: str = ""
     bambu_synthesis_timeout_seconds: int = 21600
     bambu_compiler_timeout_seconds: int = 3600
     bambu_num_workers: int = 1
@@ -53,8 +53,8 @@ class Config:
     )
 
     # ProGraML LLVM 16 binaries.
-    programl_binary: str = "/home/brend/projects/ir_parsing/ProGraML/build/lib/programl/bin/llvm2graph-16"
-    programl_to_json_binary: str = "/home/brend/projects/ir_parsing/ProGraML/build/lib/programl/bin/graph2json"
+    programl_binary: str = "llvm2graph-16"
+    programl_to_json_binary: str = "graph2json"
 
     hls_source_file: str = "firmware/myproject.cpp"
     hf_base_url: str = (

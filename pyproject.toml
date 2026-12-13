@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 
 dependencies = [
-  "hls-ir-graph @ git+https://github.com/brios-polimi/hls-ir-graph.git@main",
+  "hls-ir-graph @ git+https://github.com/brendanrios/hls-ir-graph.git@main",
 ]
 
 [build-system]

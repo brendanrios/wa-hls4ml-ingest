@@ -12,8 +12,8 @@
   "bambu_binary": "bambu",
   "bambu_use_extracted_binary": true,
   "bambu_extracted_root": "",
-  "bambu_hls4ml_root": "/home/brend/hls4ml-dev/hls4ml-bambu/hls4ml",
-  "bambu_python_binary": "/home/brend/anaconda3/envs/bambu-env/bin/python",
+  "bambu_hls4ml_root": "",
+  "bambu_python_binary": "",
   "bambu_synthesis_timeout_seconds": 21600,
   "bambu_compiler_timeout_seconds": 3600,
   "bambu_num_workers": 1,
@@ -35,8 +35,8 @@
   "enrich_natural_loops": false,
   "hls_source_file": "firmware/myproject.cpp",
 
-  "programl_binary": "/home/brend/projects/ir_parsing/ProGraML/build/lib/programl/bin/llvm2graph-16",
-  "programl_to_json_binary": "/home/brend/projects/ir_parsing/ProGraML/build/lib/programl/bin/graph2json",
+  "programl_binary": "llvm2graph-16",
+  "programl_to_json_binary": "graph2json",
 
   "hf_base_url": "https://huggingface.co/datasets/fastmachinelearning/wa-hls4ml-projects/resolve/main",
   "allow_downloads": true,
