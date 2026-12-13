@@ -7,10 +7,12 @@ Download and process the [wa-hls4ml-projects](https://huggingface.co/datasets/fa
 Requires Python 3.10+, the external tools configured in `config.json`, and `hls-ir-graph`. For local development with both repositories checked out:
 
 ```bash
-pip install -e ../hls-ir-graph -e .
+pip install -e ../hls-ir-graph
+pip install --no-deps -e .
+cp config.example.json config.json
 ```
 
-Edit `config.json` for your machine: set the Vitis and LLVM paths and the ProGraML `llvm2graph-16` and `graph2json` binaries. Binaries on `PATH` may be named directly. The configured `sroa,mem2reg` LLVM passes require `opt-16`. Set `retain_graph_full_text` to true if instruction text is needed in graph JSON.
+Edit `config.json` for your machine (or create one with `python -m wa_hls4ml_ingest init-config`): set the Vitis and LLVM paths and the ProGraML `llvm2graph-16` and `graph2json` binaries. Binaries on `PATH` may be named directly. The configured `sroa,mem2reg` LLVM passes require `opt-16`. Set `retain_graph_full_text` to true if instruction text is needed in graph JSON.
 
 ## Ingest and export
 
@@ -34,6 +36,8 @@ python -m wa_hls4ml_ingest bambu-fetch --type 2layer --archives 1
 Set `bambu_data_dir` to a separate, non-nested root and `bambu_hls4ml_root` to a Bambu-enabled hls4ml checkout. Set `bambu_python_binary` if it requires a different Python environment. The default extracts the Bambu AppImage; configure `bambu_extracted_root` to reuse an extraction or disable `bambu_use_extracted_binary` to run the wrapper. Runs resume from completed stages; use command help for force flags.
 
 Canonical latency and initiation interval labels come only from Bambu post-logic evaluation. Simulation and scheduling measurements are retained as diagnostics, not substituted for missing training labels.
+
+The published dependency is pinned to an `hls-ir-graph` commit. Local development uses the sibling checkout above; choose matching revisions when reproducing a dataset.
 
 ## Tests
 

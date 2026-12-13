@@ -17,12 +17,12 @@ class Config:
     backend: str = "vitis"
 
     # Vitis HLS compilation and LLVM 16 normalization.
-    vitis_root: str = "/opt/Xilinx/2025.2/Vitis"
-    vitis_clang_binary: str = "/opt/Xilinx/2025.2/lnx64/tools/clang-16/bin/clang"
+    vitis_root: str = "/path/to/Vitis"
+    vitis_clang_binary: str = "/path/to/vitis-clang"
     vitis_target: str = "fpga64-xilinx-linux-gnu"
     vitis_timeout_seconds: int = 360
     llvm_canonicalization_passes: str = "sroa,mem2reg"
-    llvm_opt_binary: str = "/usr/bin/opt-16"
+    llvm_opt_binary: str = "opt-16"
     llvm_analysis_triple: str = "x86_64-unknown-linux-gnu"
     enrich_natural_loops: bool = False
     bambu_clang_binary: str = "clang-16"
@@ -62,9 +62,9 @@ class Config:
         "wa-hls4ml-projects/resolve/main"
     )
     allow_downloads: bool = True
-    num_workers: int = 8
+    num_workers: int = 1
     delete_tarballs_after_extract: bool = True
-    delete_source_after_compile: bool = True
+    delete_source_after_compile: bool = False
     delete_ll_after_graph: bool = False
     retain_model_ir: bool = True
     # Full Vitis runs optimize graph storage; standalone hls-ir-graph keeps

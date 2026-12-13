@@ -2,11 +2,10 @@
   "data_dir": "./data",
   "bambu_data_dir": "./data-bambu",
   "backend": "vitis",
-
-  "vitis_root": "/opt/Xilinx/2025.2/Vitis",
-  "vitis_clang_binary": "/opt/Xilinx/2025.2/lnx64/tools/clang-16/bin/clang",
+  "vitis_root": "/path/to/Vitis",
+  "vitis_clang_binary": "/path/to/vitis-clang",
   "vitis_target": "fpga64-xilinx-linux-gnu",
-  "llvm_opt_binary": "/usr/bin/opt-16",
+  "llvm_opt_binary": "opt-16",
   "llvm_analysis_triple": "x86_64-unknown-linux-gnu",
   "bambu_clang_binary": "clang-16",
   "bambu_binary": "bambu",
@@ -34,14 +33,11 @@
   "llvm_canonicalization_passes": "sroa,mem2reg",
   "enrich_natural_loops": false,
   "hls_source_file": "firmware/myproject.cpp",
-
   "programl_binary": "llvm2graph-16",
   "programl_to_json_binary": "graph2json",
-
   "hf_base_url": "https://huggingface.co/datasets/fastmachinelearning/wa-hls4ml-projects/resolve/main",
   "allow_downloads": true,
-
-  "num_workers": 16,
+  "num_workers": 1,
   "delete_tarballs_after_extract": true,
   "delete_source_after_compile": false,
   "delete_ll_after_graph": false,
